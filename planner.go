@@ -11,8 +11,8 @@ import (
 )
 
 // MeteringPlanner wraps a planner.Planner to inject metering into LLM calls.
-// It intercepts ModelClient() calls on the PlannerContext to wrap the returned
-// model.Client with metering instrumentation.
+// It intercepts ModelClient() and PlannerModelClient() calls on the
+// PlannerContext to wrap the returned client with metering instrumentation.
 type MeteringPlanner struct {
 	// Inner is the wrapped planner.
 	Inner planner.Planner
@@ -27,9 +27,9 @@ type MeteringPlanner struct {
 	// If empty, defaults to "unknown".
 	Provider string
 
-	// ModelName is the actual model name to report in metering payloads
-	// (e.g., "gpt-4o", "claude-3-opus"). If empty, falls back to the
-	// registered model ID.
+	// ModelName is the model name to report when neither the provider's reply
+	// nor the request names one (e.g., "gpt-4o", "claude-3-opus"). If empty,
+	// falls back to the registered model ID.
 	ModelName string
 
 	// CapturePrompts enables capturing system prompts, input messages, and
@@ -112,8 +112,9 @@ func (p *MeteringPlanner) ensureTraceContext(ctx context.Context, rc run.Context
 	return WithTraceContext(ctx, tc)
 }
 
-// meteringPlannerContext wraps PlannerContext to intercept ModelClient() calls.
-// All other PlannerContext methods are inherited from the embedded interface.
+// meteringPlannerContext wraps PlannerContext to meter both of its model
+// clients. All other PlannerContext methods are inherited from the embedded
+// interface.
 type meteringPlannerContext struct {
 	planner.PlannerContext
 	meter          *Meter
@@ -128,19 +129,37 @@ func (m *meteringPlannerContext) ModelClient(id string) (model.Client, bool) {
 	if !ok {
 		return nil, false
 	}
+	metered, err := model.WrapClient(client, func(raw model.Provider) model.Provider {
+		return &meteringProvider{inner: raw, counter: client, recorder: m.recorder(id)}
+	})
+	if err != nil {
+		m.meter.logger.Error("model client %s is not metered: %v", id, err)
+		return client, true
+	}
+	return metered, true
+}
+
+func (m *meteringPlannerContext) PlannerModelClient(id string) (planner.PlannerModelClient, bool) {
+	client, ok := m.PlannerContext.PlannerModelClient(id)
+	if !ok {
+		return nil, false
+	}
+	return &meteringPlannerClient{inner: client, recorder: m.recorder(id)}, true
+}
+
+func (m *meteringPlannerContext) recorder(id string) *callRecorder {
 	// Use configured modelName if set, otherwise fall back to registered model ID
 	modelID := m.modelName
 	if modelID == "" {
 		modelID = id
 	}
-	return &meteringClient{
-		inner:          client,
+	return &callRecorder{
 		meter:          m.meter,
 		modelID:        modelID,
 		agentID:        m.agentID,
 		provider:       m.provider,
 		capturePrompts: m.capturePrompts,
-	}, true
+	}
 }
 
 // Compile-time interface satisfaction check.
