@@ -20,6 +20,7 @@ This guide covers planner and metering code. goa-ai has more changes than these.
 ```bash
 go get github.com/revenium/revenium-middleware-goa@v0.2.0
 go get goa.design/goa-ai@v0.79.2 goa.design/goa/v3@v3.31.1
+go get goa.design/goa/v3/cmd/goa@v3.31.1
 go run goa.design/goa/v3/cmd/goa gen <your module>/design
 go mod tidy
 ```
@@ -31,16 +32,18 @@ go mod tidy
 | `in.ToolResults` | `in.ToolOutputs`. `Result` is now JSON bytes, not a decoded value |
 | `result.Error` | `output.Failure`, with the message in `output.Failure.Error.Message` |
 | `resp.ToolCalls` (a field) | `resp.ToolCalls()` (a method) |
-| `planner.ToolRequest{..., ToolCallID: call.ID}` | `planner.ToolRequestFromModelCall(call)` |
+| `planner.ToolRequest{..., ToolCallID: call.ID}` | `planner.ToolRequestFromModelCall(call)`, which returns the request and an error |
 | `chunk.Type`, `chunk.Message` | A type switch on the chunk: `model.TextChunk`, `model.ToolCallChunk` and so on |
 | `in.Events.AssistantChunk(...)`, `PlanResult.Streamed` | Gone. Stream with `PlannerModelClient` (step 3) |
 | `model.ToolDefinition{..., InputSchema: ...}` | `in.Agent.AdvertisedToolDefinitions()` for the agent's own tools |
 | `Specs` in a generated toolset package (a variable) | `Specs()` (a function) |
 | A tool executor takes `*planner.ToolRequest` and returns `*planner.ToolResult` | It takes `*runtime.ToolCall` and returns `*runtime.ToolExecutionResult`. Wrap the result in `runtime.Executed(...)` |
 
+The `summary.ToolCalls` you get from a `PlannerModelClient` stream are already planner requests. Return them as they are.
+
 If a model reply ends the run, return the message goa-ai gave you: the last entry of `resp.Content`, or `summary.FinalResponse()` for a stream. Do not rebuild or edit it: goa-ai can fail the run if you do.
 
-**Name a model in every request.** Set `Model` or `ModelClass` on each `model.Request`. A request with neither compiles, then panics when it runs.
+**Name a model in every request.** Set `Model` or `ModelClass` on each `model.Request`. A request with neither compiles, then panics when it runs, which can stop your whole process.
 
 ### 3. Choose a client for each call
 
@@ -53,8 +56,8 @@ Both are metered.
 
 - `runtime.New` takes a store as its first argument. For local work use `runtime/agent/storage/inmem`. goa-ai's MongoDB session and run-log packages are gone, so a production application supplies its own `storage.Store`.
 - `runtime.WithStream` takes a profile that selects which events the sink receives. `stream.RuntimeHostProfile()` selects all of them. **These events are private:** they can hold model thinking and provider data. Choose what to pass on before anything reaches a browser.
-- `rt.CreateSession` is gone. Create sessions in your store.
-- A run in a session needs an ID: pass `runtime.WithRunID(...)` to `Run` or `Start`.
+- `rt.CreateSession` is gone. Create sessions in your store. With the in-memory store: `store.CreateSession(ctx, "session-1", time.Now())`.
+- A run in a session needs an ID: pass `runtime.WithRunID(...)` to `Run` or `Start`. **Use a new, unique ID for each run,** for example `uuid.NewString()` from `github.com/google/uuid`. Reuse an ID only to retry the same request. While the workflow engine can still find the first run, the same request returns that run, and a different request returns a "workflow start conflict" error.
 
 ### 5. OpenAI only
 
@@ -413,6 +416,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	revenium "github.com/revenium/revenium-middleware-goa"
 	"goa.design/goa-ai/runtime/agent/api"
 	"goa.design/goa-ai/runtime/agent/model"
@@ -433,7 +437,7 @@ func Ask(ctx context.Context, meter *revenium.Meter, sink stream.Sink, client mo
 	if _, err := store.CreateSession(ctx, "session-1", time.Now()); err != nil {
 		return nil, err
 	}
-	return assistant.NewClient(rt).Run(ctx, "session-1", messages, runtime.WithRunID("run-1"))
+	return assistant.NewClient(rt).Run(ctx, "session-1", messages, runtime.WithRunID(uuid.NewString()))
 }
 ```
 

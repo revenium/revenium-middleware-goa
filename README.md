@@ -159,7 +159,7 @@ The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for m
 - **cacheReadTokenCount** / **cacheCreationTokenCount**: tokens read from and written to the provider's prompt cache
 - **requestDuration**: wall-clock latency in milliseconds
 - **stopReason**: why the reply ended
-- **traceId**: correlation ID across the full request
+- **traceId**: correlation ID
 - **environment**: deployment metadata
 
 If a call fails and goa-ai's error carries token counts, the call is sent with those counts, `stopReason` `ERROR` and a `transactionId` of its own. If the error carries no counts, nothing is sent for it, apart from counts a `ModelClient` stream had already received.
@@ -228,10 +228,12 @@ handleRequest := func(ctx context.Context, userID, subscriptionID string) error 
     )
 
     // Pass ctx to agent - metering payloads will use these values
-    _, err := client.Run(ctx, "session-1", messages, runtime.WithRunID("run-1"))
+    _, err := client.Run(ctx, "session-1", messages, runtime.WithRunID(uuid.NewString()))
     return err
 }
 ```
+
+`uuid` is `github.com/google/uuid`. Give each run a new, unique ID, and reuse one only to retry the same request.
 
 You can also set subscriber credentials:
 
