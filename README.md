@@ -181,8 +181,9 @@ A call follows these rules when `Provider` contains `openai`, or when the model 
 
 #### Known limits
 
-- A streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. A call that is cancelled or loses its connection is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
+- With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. A call that is cancelled or loses its connection is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
 - A reply that only goa-ai's last check refuses keeps its ordinary stop reason through `ModelClient`. Through `PlannerModelClient` it is sent as `ERROR`. The counts are the same.
+- With `CapturePrompts` on and a goa-ai history policy, `PlannerModelClient` records the messages your planner passed in. `ModelClient` records the messages left after the policy is applied.
 - goa-ai does not report how long OpenAI keeps a cache write, so the payload does not say.
 - The OpenAI rules above are not applied when `Provider` contains `bedrock`. OpenAI models on Amazon Bedrock are then sent with the counts goa-ai reports.
 

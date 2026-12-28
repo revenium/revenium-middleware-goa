@@ -12,6 +12,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and 
 - **Breaking:** the model name goa-ai returns with a reply is now the one sent. For OpenAI and Anthropic calls this can differ from the name v0.1.0 sent. Check custom prices saved under the old name.
 - OpenAI calls that write to the prompt cache no longer count the written tokens as ordinary input. The written tokens are sent in `cacheCreationTokenCount`.
 - The stop reasons `max_output_tokens` and `incomplete` are sent as `TOKEN_LIMIT`, and `cancelled` as `CANCELLED`.
+- With `CapturePrompts` on, a reply that is not streamed and holds several text blocks can lose the line breaks between them in `outputResponse`, because goa-ai now returns the blocks as one message.
 
 ### Added
 

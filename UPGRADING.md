@@ -82,7 +82,7 @@ If you saved a custom price, a filter or an alert in Revenium under the old name
 
 ## Known limits
 
-- A streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. A call that is cancelled or loses its connection is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
+- With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. A call that is cancelled or loses its connection is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
 - Other limits are in the [README](README.md#known-limits).
 
 ## Staying on v0.1.0
