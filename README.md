@@ -125,7 +125,7 @@ Planner: &revenium.MeteringPlanner{
 },
 ```
 
-This populates the `systemPrompt`, `inputMessages`, and `outputResponse` fields on each metering payload. Disabled by default since prompts may contain sensitive data.
+This fills the `systemPrompt`, `inputMessages`, and `outputResponse` fields when the call has that text. A failed call may have no `outputResponse`. Disabled by default since prompts may contain sensitive data.
 
 ### 3. Wrap the Stream Sink with MeteringSink
 
@@ -151,9 +151,9 @@ See the [worked example](UPGRADING.md#planner-after) in `UPGRADING.md`: a planne
 
 ### MeteringPlanner (LLM completions)
 
-The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for model calls your planner makes through `ModelClient` or `PlannerModelClient`, streamed or not. A streamed call is sent once, after it ends, if it has input or output tokens. With `ModelClient` that happens when the stream is closed. The payload contains, among other fields:
+The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for model calls your planner makes through `ModelClient` or `PlannerModelClient`, streamed or not. A streamed call is sent at most once, after it ends, and only if the middleware received token counts for it. See [Known limits](#known-limits). With `ModelClient` that happens when the stream is closed. The payload contains, among other fields:
 
-- **model**: the model name returned with the reply. If there is none, the request's `Model`, then `ModelName`, then the ID the client is registered under
+- **model**: the model name goa-ai returns with the reply. If there is none, the request's `Model`, then `ModelName`, then the ID the client is registered under
 - **provider**: the `Provider` you set, or `unknown`
 - **inputTokenCount** / **outputTokenCount** / **totalTokenCount**: token counts
 - **cacheReadTokenCount** / **cacheCreationTokenCount**: tokens read from and written to the provider's prompt cache
@@ -162,7 +162,7 @@ The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for m
 - **traceId**: correlation ID
 - **environment**: deployment metadata
 
-If a call fails and goa-ai's error carries token counts, the call is sent with those counts, `stopReason` `ERROR` and a `transactionId` of its own. If the error carries no counts, nothing is sent for it, apart from counts a `ModelClient` stream had already received.
+If a call fails and the error that reaches the middleware carries token counts, the call is normally sent with `stopReason` `ERROR` and a `transactionId` of its own. [Known limits](#known-limits) lists an exception for `ModelClient`. If the error carries no counts, nothing is sent for it, apart from counts a `ModelClient` stream had already received.
 
 #### OpenAI prompt caching
 
@@ -177,15 +177,15 @@ OpenAI includes cached tokens in its input count. For OpenAI calls the middlewar
 
 For example, OpenAI reports 2,000 input tokens, of which 1,500 were written to the cache, and 100 output tokens. The payload has input 500, cache writes 1,500, output 100 and total 2,100.
 
-A call follows these rules when `Provider` contains `openai`, or when the model name is an OpenAI one such as `gpt-...`. It does not when `Provider` contains `bedrock`, or when the model name contains `claude` or `grok`. For Azure OpenAI set `Provider` to `azure-openai`, so that a deployment with a name of its own is recognized. Counts for all other calls are sent as goa-ai reports them.
+A call follows these rules when `Provider` contains `openai`, or when the model name is `openai` or starts with `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, with or without `openai/` or `ft:` in front. Set `Provider` to be sure. It does not when `Provider` contains `bedrock`, or when the model name contains `claude` or `grok`. For Azure OpenAI set `Provider` to `azure-openai`, so that a deployment with a name of its own is recognized. For all other calls the input, output and cache counts are sent as goa-ai reports them, and the total is input plus output.
 
 #### Known limits
 
-- With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. A call that is cancelled or loses its connection is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
+- With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. At that version, a call that is cancelled or loses its connection usually carries no counts in its error, so it is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
 - A reply that only goa-ai's last check refuses keeps its ordinary stop reason through `ModelClient`. Through `PlannerModelClient` it is sent as `ERROR`. The counts are the same.
 - With `CapturePrompts` on and a goa-ai history policy, `PlannerModelClient` records the messages your planner passed in. `ModelClient` records the messages left after the policy is applied.
 - goa-ai does not report how long OpenAI keeps a cache write, so the payload does not say.
-- The OpenAI rules above are not applied when `Provider` contains `bedrock`. OpenAI models on Amazon Bedrock are then sent with the counts goa-ai reports.
+- The OpenAI rules above are not applied when `Provider` contains `bedrock`. OpenAI models on Amazon Bedrock are then sent with goa-ai's input, output and cache counts, and a total of input plus output.
 
 ### MeteringSink (observability events)
 

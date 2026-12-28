@@ -27,7 +27,7 @@ type MeteringPlanner struct {
 	// If empty, defaults to "unknown".
 	Provider string
 
-	// ModelName is the model name to report when neither the provider's reply
+	// ModelName is the model name to report when neither goa-ai's token counts
 	// nor the request names one (e.g., "gpt-4o", "claude-3-opus"). If empty,
 	// falls back to the registered model ID.
 	ModelName string

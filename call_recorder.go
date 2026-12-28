@@ -87,8 +87,8 @@ func (r *callRecorder) recordRejected(ctx context.Context, call modelCall, err e
 	r.record(ctx, call)
 }
 
-// resolveModel returns the concrete model name from the request or falls back
-// to the registered model ID.
+// resolveModel returns the request's model name, or the recorder's fallback
+// name.
 func (r *callRecorder) resolveModel(req *model.Request) string {
 	if req.Model != "" {
 		return req.Model

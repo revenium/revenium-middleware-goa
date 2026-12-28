@@ -10,8 +10,8 @@ import (
 )
 
 // meteringProvider is goa-ai provider middleware that captures LLM completion
-// metrics. It sits below goa-ai's own output check, so a reply that check
-// refuses is still recorded.
+// metrics. It sits below goa-ai's own output check, so it still sees the
+// counts of a reply that check refuses.
 type meteringProvider struct {
 	inner    model.Provider
 	counter  model.TokenCounter
