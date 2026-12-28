@@ -1,0 +1,28 @@
+# Changelog
+
+This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - Unreleased
+
+**This release is breaking.** Follow [UPGRADING.md](UPGRADING.md) before you update.
+
+### Changed
+
+- **Breaking:** requires goa-ai v0.79.2 (was v0.43.5) and Goa v3.31.1. goa-ai's planner, model, stream and storage types changed, so planner code, generated code and runtime setup must change too.
+- **Breaking:** the model name goa-ai returns with a reply is now the one sent. For OpenAI and Anthropic calls this can differ from the name v0.1.0 sent. Check custom prices saved under the old name.
+- OpenAI calls that write to the prompt cache no longer count the written tokens as ordinary input. The written tokens are sent in `cacheCreationTokenCount`.
+- The stop reasons `max_output_tokens` and `incomplete` are sent as `TOKEN_LIMIT`, and `cancelled` as `CANCELLED`.
+
+### Added
+
+- OpenAI cache reads and cache writes are sent, in `cacheReadTokenCount` and `cacheCreationTokenCount`.
+- Calls made through goa-ai's `PlannerModelClient` are metered, streamed or not.
+- A model call that fails with an error that carries token counts is metered, with stop reason `ERROR` and a `transactionId` of its own.
+
+## [0.1.0]
+
+The first tagged version, for goa-ai v0.43.5.
+
+- `MeteringPlanner` meters model calls made through `ModelClient`.
+- `MeteringSink` observes tool, workflow and child-run events.
+- `MeteringContext` sets metering details for one request.

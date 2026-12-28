@@ -12,7 +12,7 @@ Module: `github.com/revenium/revenium-middleware-goa`
 
 ```bash
 go build ./...        # Build the module
-go test ./...         # Run tests (none yet)
+go test ./...         # Run tests
 go fmt ./...          # Format code
 go vet ./...          # Static analysis
 go mod tidy           # Clean up dependencies
@@ -26,7 +26,7 @@ The middleware uses a **decorator/wrapper pattern** with two integration points 
 
 1. **MeteringPlanner** (`planner.go`) — Wraps `planner.Planner` interface
    - Intercepts `PlanStart()` and `PlanResume()` lifecycle events
-   - Injects a metering-aware `ModelClient()` that captures LLM completions
+   - Wraps the clients returned by `ModelClient()` and `PlannerModelClient()` to capture LLM completions
    - Handles trace context creation and propagation
 
 2. **MeteringSink** (`sink.go`) — Wraps `stream.Sink` interface
@@ -36,16 +36,19 @@ The middleware uses a **decorator/wrapper pattern** with two integration points 
 ### Core Components
 
 - **Meter** (`metering.go`) — Central orchestrator for async payload delivery with retry logic
-- **meteringClient** (`model_client.go`) — Wraps `model.Client` to intercept `Complete()` and `Stream()` calls
+- **meteringProvider** (`model_client.go`): goa-ai provider middleware that meters `ModelClient()` calls
+- **meteringPlannerClient** (`planner_client.go`): Wraps `planner.PlannerModelClient` to meter its calls
+- **callRecorder** (`call_recorder.go`): Builds the payload for both clients
+- **meteredTokens** (`token_usage.go`): Works out the input and total counts, with OpenAI's cache rules
 - **Config** (`config.go`) — Functional options pattern with environment variable fallback
 - **TraceContext** (`context.go`) — Context-based trace correlation across agent boundaries
 
 ### Data Flow
 
 ```
-Agent Planner → MeteringPlanner → meteringClient → LLM Provider
+Agent Planner → MeteringPlanner → meteringProvider or meteringPlannerClient → LLM Provider
                                        ↓
-                                    Meter.SendAsync() → Revenium API
+                                  callRecorder → Meter.SendAsync() → Revenium API
 ```
 
 ### Multi-Agent Trace Correlation
