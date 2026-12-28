@@ -125,7 +125,7 @@ Planner: &revenium.MeteringPlanner{
 },
 ```
 
-This fills the `systemPrompt`, `inputMessages`, and `outputResponse` fields when the call has that text. A failed call may have no `outputResponse`. Disabled by default since prompts may contain sensitive data.
+This fills the `systemPrompt`, `inputMessages`, and `outputResponse` fields from the call's plain text. A field can be missing or incomplete, for example when a call fails or a reply has citations. Disabled by default since prompts may contain sensitive data.
 
 ### 3. Wrap the Stream Sink with MeteringSink
 
@@ -151,7 +151,7 @@ See the [worked example](UPGRADING.md#planner-after) in `UPGRADING.md`: a planne
 
 ### MeteringPlanner (LLM completions)
 
-The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for model calls your planner makes through `ModelClient` or `PlannerModelClient`, streamed or not. A streamed call is sent at most once, after it ends, and only if the middleware received token counts for it. See [Known limits](#known-limits). With `ModelClient` that happens when the stream is closed. The payload contains, among other fields:
+The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for model calls your planner makes through `ModelClient` or `PlannerModelClient`, streamed or not. A streamed call is sent at most once, after it ends, and only if the middleware received token counts for it. With `ModelClient` that happens when the stream is closed. See [Known limits](#known-limits). The payload contains, among other fields:
 
 - **model**: the model name goa-ai returns with the reply. If there is none, the request's `Model`, then `ModelName`, then the ID the client is registered under
 - **provider**: the `Provider` you set, or `unknown`
@@ -182,6 +182,7 @@ A call follows these rules when `Provider` contains `openai`, or when the model 
 #### Known limits
 
 - With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. At that version, a call that is cancelled or loses its connection usually carries no counts in its error, so it is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
+- With goa-ai v0.89.0 or later, a `PlannerModelClient` reply that stops because the context window is full is not recorded.
 - A reply that only goa-ai's last check refuses keeps its ordinary stop reason through `ModelClient`. Through `PlannerModelClient` it is sent as `ERROR`. The counts are the same.
 - With `CapturePrompts` on and a goa-ai history policy, `PlannerModelClient` records the messages your planner passed in. `ModelClient` records the messages left after the policy is applied.
 - goa-ai does not report how long OpenAI keeps a cache write, so the payload does not say.

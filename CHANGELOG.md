@@ -17,7 +17,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and 
 ### Added
 
 - OpenAI cache reads and cache writes are sent, in `cacheReadTokenCount` and `cacheCreationTokenCount`.
-- Calls made through goa-ai's `PlannerModelClient` are now metered too, streamed or not, within the [limits listed in the README](README.md#known-limits).
+- Calls made through goa-ai's `PlannerModelClient` can now be metered too, streamed or not. See [Known limits](README.md#known-limits) in the README.
 - A failed model call can now be metered: when the error that reaches the middleware carries token counts, it is normally sent with stop reason `ERROR` and a `transactionId` of its own.
 
 ## [0.1.0]

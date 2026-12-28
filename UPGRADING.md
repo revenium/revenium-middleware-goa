@@ -2,7 +2,7 @@
 
 v0.2.0 is a breaking release. It moves the middleware from goa-ai v0.43.5 to v0.79.2, and goa-ai changed its planner, model and storage types between those versions. Your own planner code, your generated code and your runtime setup have to move with it.
 
-What you get for it: the middleware can now meter OpenAI cache reads and cache writes, and calls made through goa-ai's newer `PlannerModelClient`. [Known limits](#known-limits) lists the exceptions.
+What you get for it: the middleware can now meter OpenAI cache reads and cache writes, and calls made through goa-ai's newer `PlannerModelClient`. See [Known limits](#known-limits).
 
 This guide covers planner and metering code. goa-ai has more changes than these. Read its own guide too: [Preview upgrade guide](https://github.com/goadesign/goa-ai/blob/v0.79.2/docs/runtime.md#preview-upgrade-guide).
 
@@ -50,7 +50,7 @@ If a model reply ends the run, return the message goa-ai gave you: the last entr
 - **`PlannerModelClient`** has a `Stream` method that sends text to your stream sink as the model writes it, so use it when users watch the answer appear. The client accepts one call per planner turn, and your planner must return the result of that call.
 - **`ModelClient`** is for any other call in the same turn. It does not send text to the stream sink as it arrives. When you stream with it, read until `io.EOF` before you close the stream, or let `planner.ConsumeStream(ctx, stream)` do both.
 
-Both are metered, within the known limits below.
+The middleware can meter both. See [Known limits](#known-limits).
 
 ### 4. Change the runtime setup
 
