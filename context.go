@@ -10,7 +10,7 @@ type contextKey struct{}
 
 // TraceContext carries correlation and metering metadata through context.
 type TraceContext struct {
-	// TraceID is a correlation ID across the full request.
+	// TraceID groups the calls of a run with those of the agents it calls.
 	TraceID string
 
 	// TraceName is a human-readable trace name.
@@ -19,10 +19,13 @@ type TraceContext struct {
 	// TraceType classifies the trace (e.g., "agent", "tool").
 	TraceType string
 
-	// TransactionID is unique per LLM call or tool invocation.
+	// TransactionID is the run ID in a context made by MeteringPlanner, and each
+	// recorded call then gets an ID of its own. Any other ID set here is sent as the
+	// ID of the call made with this context, unless that call is sent as failed.
 	TransactionID string
 
-	// ParentTxnID is the parent transaction for nesting.
+	// ParentTxnID is the ID of a model call made by the parent run, if one is
+	// known.
 	ParentTxnID string
 
 	// Squad is the agent group identifier.

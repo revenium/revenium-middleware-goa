@@ -19,7 +19,8 @@ type meteringProvider struct {
 }
 
 func (p *meteringProvider) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
-	call := modelCall{req: req, start: time.Now()}
+	ctx, sharedID := withSharedTransactionID(ctx)
+	call := modelCall{req: req, start: time.Now(), sharedID: sharedID}
 	resp, err := p.inner.Complete(ctx, req)
 	if err != nil {
 		p.recorder.recordRejected(ctx, call, err)
@@ -43,6 +44,7 @@ func (p *meteringProvider) CountTokens(ctx context.Context, req *model.Request) 
 }
 
 func (p *meteringProvider) Stream(ctx context.Context, req *model.Request) (model.Streamer, error) {
+	ctx, sharedID := withSharedTransactionID(ctx)
 	start := time.Now()
 	streamer, err := p.inner.Stream(ctx, req)
 	if err != nil || streamer == nil {
@@ -52,7 +54,7 @@ func (p *meteringProvider) Stream(ctx context.Context, req *model.Request) (mode
 		inner:    streamer,
 		recorder: p.recorder,
 		ctx:      ctx,
-		call:     modelCall{req: req, start: start, streamed: true},
+		call:     modelCall{req: req, start: start, streamed: true, sharedID: sharedID},
 	}, nil
 }
 

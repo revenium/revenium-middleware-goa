@@ -18,7 +18,8 @@ type meteringPlannerClient struct {
 }
 
 func (c *meteringPlannerClient) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
-	call := modelCall{req: req, start: time.Now()}
+	ctx, sharedID := withSharedTransactionID(ctx)
+	call := modelCall{req: req, start: time.Now(), sharedID: sharedID}
 	resp, err := c.inner.Complete(ctx, req)
 	if err != nil {
 		c.recorder.recordRejected(ctx, call, err)
@@ -33,7 +34,8 @@ func (c *meteringPlannerClient) Complete(ctx context.Context, req *model.Request
 }
 
 func (c *meteringPlannerClient) Stream(ctx context.Context, req *model.Request) (planner.StreamSummary, error) {
-	call := modelCall{req: req, start: time.Now(), streamed: true}
+	ctx, sharedID := withSharedTransactionID(ctx)
+	call := modelCall{req: req, start: time.Now(), streamed: true, sharedID: sharedID}
 	summary, err := c.inner.Stream(ctx, req)
 	if err != nil {
 		c.recorder.recordRejected(ctx, call, err)

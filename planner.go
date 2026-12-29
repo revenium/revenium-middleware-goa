@@ -2,8 +2,7 @@ package revenium
 
 import (
 	"context"
-
-	"github.com/google/uuid"
+	"regexp"
 
 	"goa.design/goa-ai/runtime/agent/model"
 	"goa.design/goa-ai/runtime/agent/planner"
@@ -40,28 +39,26 @@ type MeteringPlanner struct {
 
 func (p *MeteringPlanner) PlanStart(ctx context.Context, input *planner.PlanInput) (*planner.PlanResult, error) {
 	ctx = p.ensureTraceContext(ctx, input.RunContext)
-	input.Agent = &meteringPlannerContext{
-		PlannerContext: input.Agent,
-		meter:          p.Meter,
-		agentID:        p.AgentID,
-		provider:       p.resolveProvider(),
-		modelName:      p.ModelName,
-		capturePrompts: p.CapturePrompts,
-	}
+	input.Agent = p.meteredContext(input.Agent, input.RunContext.RunID)
 	return p.Inner.PlanStart(ctx, input)
 }
 
 func (p *MeteringPlanner) PlanResume(ctx context.Context, input *planner.PlanResumeInput) (*planner.PlanResult, error) {
 	ctx = p.ensureTraceContext(ctx, input.RunContext)
-	input.Agent = &meteringPlannerContext{
-		PlannerContext: input.Agent,
+	input.Agent = p.meteredContext(input.Agent, input.RunContext.RunID)
+	return p.Inner.PlanResume(ctx, input)
+}
+
+func (p *MeteringPlanner) meteredContext(agent planner.PlannerContext, runID string) planner.PlannerContext {
+	return &meteringPlannerContext{
+		PlannerContext: agent,
 		meter:          p.Meter,
+		runID:          runID,
 		agentID:        p.AgentID,
 		provider:       p.resolveProvider(),
 		modelName:      p.ModelName,
 		capturePrompts: p.CapturePrompts,
 	}
-	return p.Inner.PlanResume(ctx, input)
 }
 
 func (p *MeteringPlanner) resolveProvider() string {
@@ -72,44 +69,68 @@ func (p *MeteringPlanner) resolveProvider() string {
 }
 
 func (p *MeteringPlanner) ensureTraceContext(ctx context.Context, rc run.Context) context.Context {
-	existing := GetTraceContext(ctx)
+	// A run can be started from inside another run's model call. Its calls are
+	// not that call, so they must not report their IDs to it.
+	ctx = withoutSharedTransactionID(ctx)
 
+	existing := GetTraceContext(ctx)
+	if existing == nil {
+		existing = &TraceContext{}
+	}
 	tc := &TraceContext{
+		TraceID:       p.traceID(existing, rc),
+		TraceName:     existing.TraceName,
 		TraceType:     "agent",
 		TransactionID: rc.RunID,
+		ParentTxnID:   p.parentTransactionID(existing, rc),
 		Squad:         ResolveSquad(p.Meter.cfg, p.AgentID),
 	}
-
-	// If a TraceContext already exists, inherit its TraceID (allows shared tracing)
-	if existing != nil && existing.TraceID != "" {
-		tc.TraceID = existing.TraceID
-		tc.TraceName = existing.TraceName
-		// For child runs, also set parent transaction
-		if rc.ParentRunID != "" {
-			tc.ParentTxnID = rc.ParentRunID
-		}
-		p.Meter.RegisterTrace(rc.RunID, tc.TraceID)
-		return WithTraceContext(ctx, tc)
-	}
-
-	if rc.ParentRunID == "" {
-		// Top-level run: generate a new traceID and register it.
-		tc.TraceID = uuid.New().String()
-		p.Meter.RegisterTrace(rc.RunID, tc.TraceID)
-	} else {
-		// Child run: inherit the parent's traceID and set ParentTxnID.
-		if parentTraceID, ok := p.Meter.LookupTrace(rc.ParentRunID); ok {
-			tc.TraceID = parentTraceID
-		} else {
-			// Fallback: parent trace not found, generate new traceID.
-			p.Meter.logger.Warn("parent trace not found for run=%s parent=%s, generating new traceID", rc.RunID, rc.ParentRunID)
-			tc.TraceID = uuid.New().String()
-		}
-		tc.ParentTxnID = rc.ParentRunID
-		p.Meter.RegisterTrace(rc.RunID, tc.TraceID)
-	}
-
+	p.Meter.RegisterTrace(rc.RunID, tc.TraceID)
 	return WithTraceContext(ctx, tc)
+}
+
+func (p *MeteringPlanner) traceID(existing *TraceContext, rc run.Context) string {
+	if existing.TraceID != "" {
+		return existing.TraceID
+	}
+	if rc.ParentRunID == "" {
+		return rc.RunID
+	}
+	if parentTraceID, ok := p.Meter.LookupTrace(rc.ParentRunID); ok {
+		return parentTraceID
+	}
+	fallback := topLevelRunID(rc.ParentRunID)
+	p.Meter.logger.Warn("parent trace not found for run=%s parent=%s, using run ID %s", rc.RunID, rc.ParentRunID, fallback)
+	return fallback
+}
+
+// parentTransactionID returns the ID of a call the parent run made, or "". A
+// context that carries this run's ID was made by a MeteringPlanner around this
+// one, so its link belongs to this run.
+func (p *MeteringPlanner) parentTransactionID(existing *TraceContext, rc run.Context) string {
+	if rc.ParentRunID == "" {
+		return ""
+	}
+	if existing.TransactionID == rc.RunID && existing.ParentTxnID != "" {
+		return existing.ParentTxnID
+	}
+	return p.Meter.lastCall(rc.ParentRunID)
+}
+
+// nestedRunID matches the ID goa-ai v0.79.2 gives a child run:
+// {parent}/agent/{tool}/{tool call}.
+var nestedRunID = regexp.MustCompile(`^(.+)/agent/.+/[0-9a-f]{64}$`)
+
+// topLevelRunID removes one nested level at a time, because a tool name can
+// contain a slash.
+func topLevelRunID(runID string) string {
+	for {
+		parts := nestedRunID.FindStringSubmatch(runID)
+		if parts == nil {
+			return runID
+		}
+		runID = parts[1]
+	}
 }
 
 // meteringPlannerContext wraps PlannerContext to meter both of its model
@@ -118,6 +139,7 @@ func (p *MeteringPlanner) ensureTraceContext(ctx context.Context, rc run.Context
 type meteringPlannerContext struct {
 	planner.PlannerContext
 	meter          *Meter
+	runID          string
 	agentID        string
 	provider       string
 	modelName      string
@@ -155,6 +177,7 @@ func (m *meteringPlannerContext) recorder(id string) *callRecorder {
 	}
 	return &callRecorder{
 		meter:          m.meter,
+		runID:          m.runID,
 		modelID:        modelID,
 		agentID:        m.agentID,
 		provider:       m.provider,

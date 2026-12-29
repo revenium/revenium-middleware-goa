@@ -103,10 +103,11 @@ func MapStopReason(providerReason string) string {
 
 // Meter is the core metering client that sends payloads to the Revenium API.
 type Meter struct {
-	cfg    *Config
-	logger *Logger
-	wg     sync.WaitGroup
-	traces sync.Map // runID → traceID for cross-agent trace correlation
+	cfg       *Config
+	logger    *Logger
+	wg        sync.WaitGroup
+	traces    sync.Map // runID → traceID for cross-agent trace correlation
+	lastCalls sync.Map // runID → transactionID of the run's last recorded call
 }
 
 // RegisterTrace stores the traceID associated with a run so child runs can
@@ -130,10 +131,37 @@ func (m *Meter) LookupTrace(runID string) (string, bool) {
 	return traceID, true
 }
 
-// UnregisterTrace removes the trace mapping for a completed run.
+// UnregisterTrace removes what the Meter keeps for a completed run.
 func (m *Meter) UnregisterTrace(runID string) {
 	m.traces.Delete(runID)
+	m.lastCalls.Delete(runID)
 	m.logger.Debug("unregistered trace: run=%s", runID)
+}
+
+// recordCall notes a run's last recorded call, so that child runs can link to
+// it. It stores before it checks that the run is still registered: a run
+// removed at the same moment then never leaves an entry behind.
+func (m *Meter) recordCall(runID, transactionID string) {
+	m.lastCalls.Store(runID, transactionID)
+	if _, registered := m.traces.Load(runID); !registered {
+		m.lastCalls.Delete(runID)
+		return
+	}
+	m.logger.Debug("recorded call: run=%s transaction=%s", runID, transactionID)
+}
+
+// lastCall returns the transaction ID of the run's last recorded call, or "".
+func (m *Meter) lastCall(runID string) string {
+	v, ok := m.lastCalls.Load(runID)
+	if !ok {
+		return ""
+	}
+	transactionID, ok := v.(string)
+	if !ok {
+		m.logger.Warn("invalid transaction type in map for runID=%s", runID)
+		return ""
+	}
+	return transactionID
 }
 
 // NewMeter creates a new Meter with the given options.

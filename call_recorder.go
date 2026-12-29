@@ -2,6 +2,7 @@ package revenium
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ const iso8601 = "2006-01-02T15:04:05Z"
 // clients share it, so they build the payload the same way.
 type callRecorder struct {
 	meter          *Meter
+	runID          string
 	modelID        string
 	agentID        string
 	provider       string
@@ -30,6 +32,45 @@ type modelCall struct {
 	start      time.Time
 	streamed   bool
 	rejected   bool
+	sharedID   *sharedTransactionID
+}
+
+type sharedTransactionIDKey struct{}
+
+// sharedTransactionID gives a model call one transaction ID when several
+// recorders see it, as with nested MeteringPlanners. The innermost recorder
+// chooses the ID and reports it outwards. Handing an ID inwards would give a
+// retry made between two recorders the ID of the call it repeats.
+type sharedTransactionID struct {
+	outer     *sharedTransactionID
+	fromInner atomic.Pointer[string]
+}
+
+func withSharedTransactionID(ctx context.Context) (context.Context, *sharedTransactionID) {
+	outer, _ := ctx.Value(sharedTransactionIDKey{}).(*sharedTransactionID)
+	shared := &sharedTransactionID{outer: outer}
+	return context.WithValue(ctx, sharedTransactionIDKey{}, shared), shared
+}
+
+func withoutSharedTransactionID(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sharedTransactionIDKey{}, (*sharedTransactionID)(nil))
+}
+
+func (s *sharedTransactionID) reported() (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	id := s.fromInner.Load()
+	if id == nil {
+		return "", false
+	}
+	return *id, true
+}
+
+func (s *sharedTransactionID) reportOutwards(id string) {
+	if s != nil && s.outer != nil {
+		s.outer.fromInner.Store(&id)
+	}
 }
 
 func (r *callRecorder) record(ctx context.Context, call modelCall) {
@@ -61,7 +102,7 @@ func (r *callRecorder) record(ctx context.Context, call modelCall) {
 	}
 
 	tc := GetTraceContext(ctx)
-	payload.TransactionID = transactionID(tc, call.rejected)
+	payload.TransactionID = r.transactionID(tc, call)
 	if tc != nil {
 		payload.TraceID = tc.TraceID
 		payload.TraceName = tc.TraceName
@@ -73,6 +114,8 @@ func (r *callRecorder) record(ctx context.Context, call modelCall) {
 		populatePromptFields(payload, call.req, call.content)
 	}
 
+	call.sharedID.reportOutwards(payload.TransactionID)
+	r.meter.recordCall(r.runID, payload.TransactionID)
 	r.meter.SendAsync(ctx, payload)
 }
 
@@ -96,14 +139,16 @@ func (r *callRecorder) resolveModel(req *model.Request) string {
 	return r.modelID
 }
 
-// transactionID gives a rejected call an ID of its own, so that it and a later
-// retry are separate records.
-func transactionID(tc *TraceContext, rejected bool) string {
-	if rejected {
-		return uuid.New().String()
+// transactionID returns the ID a recorder closer to the provider sent for this
+// call, or the planner's own ID for it, or a new one. The run ID in a trace
+// context is not an ID for a call. A rejected call never takes the planner's
+// ID, so that it and a later retry are separate records.
+func (r *callRecorder) transactionID(tc *TraceContext, call modelCall) string {
+	if id, ok := call.sharedID.reported(); ok {
+		return id
 	}
-	if tc == nil {
-		return ""
+	if !call.rejected && tc != nil && tc.TransactionID != "" && tc.TransactionID != r.runID {
+		return tc.TransactionID
 	}
-	return tc.TransactionID
+	return uuid.New().String()
 }
