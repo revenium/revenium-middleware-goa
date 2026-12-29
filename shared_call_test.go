@@ -597,17 +597,33 @@ type uncomparableError struct {
 func (e uncomparableError) Error() string { return "refused" }
 func (e uncomparableError) Unwrap() error { return e.cause }
 
+// uncomparableJoinedError is the same for an error that wraps two others.
+type uncomparableJoinedError struct {
+	body          any
+	first, second error
+}
+
+func (e uncomparableJoinedError) Error() string   { return "refused" }
+func (e uncomparableJoinedError) Unwrap() []error { return []error{e.first, e.second} }
+
 func TestRefusalThatCannotBeComparedIsRecordedOnce(t *testing.T) {
-	refused := refusedReply(300, 20)
-	refused.failure = uncomparableError{body: map[string]any{"code": 1}, cause: refused.failure}
-	for callName, call := range allCalls {
-		t.Run(callName, func(t *testing.T) {
-			api := newMeteringAPI(t)
-			if err := planNested(t, api.meter, scripted(refused), []customerLayer{passOn}, calls(1, call)); err == nil {
-				t.Error("planner got no error for a refused call")
-			}
-			wantIDs(t, api, 2, 1)
-		})
+	body := map[string]any{"code": 1}
+	withCounts := refusedReply(300, 20).failure
+	failures := map[string]error{
+		"wraps one error":  uncomparableError{body: body, cause: withCounts},
+		"wraps two errors": uncomparableJoinedError{body: body, first: errors.New("connection closed"), second: withCounts},
+	}
+	for name, failure := range failures {
+		for callName, call := range allCalls {
+			t.Run(name+"/"+callName, func(t *testing.T) {
+				api := newMeteringAPI(t)
+				refused := scripted(scriptedReply{failure: failure})
+				if err := planNested(t, api.meter, refused, []customerLayer{passOn}, calls(1, call)); err == nil {
+					t.Error("planner got no error for a refused call")
+				}
+				wantIDs(t, api, 2, 1)
+			})
+		}
 	}
 }
 

@@ -138,15 +138,26 @@ func (c *sharedCall) mayStillCount() bool {
 	return c.openStream && !c.counted
 }
 
-// countsCarrier returns the innermost error that still has the counts. goa-ai
-// makes one for each call, and it is a pointer, so it is safe to compare.
+// countsCarrier returns the innermost error that still has the counts, found in
+// the order model.UsageFromError looks. Only goa-ai's own errors hold counts, and
+// they are pointers made for one call, so the result is safe to compare.
 func countsCarrier(err error) error {
-	for {
-		next := errors.Unwrap(err)
-		if next == nil || model.UsageFromError(next) == nil {
-			return err
+	for _, cause := range directCauses(err) {
+		if model.UsageFromError(cause) != nil {
+			return countsCarrier(cause)
 		}
-		err = next
+	}
+	return err
+}
+
+func directCauses(err error) []error {
+	switch wrapper := err.(type) {
+	case interface{ Unwrap() error }:
+		return []error{wrapper.Unwrap()}
+	case interface{ Unwrap() []error }:
+		return wrapper.Unwrap()
+	default:
+		return nil
 	}
 }
 
