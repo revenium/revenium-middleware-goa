@@ -191,10 +191,19 @@ A call follows these rules when `Provider` contains `openai`, or when the model 
 - goa-ai does not report how long OpenAI keeps a cache write, so the payload does not say.
 - The OpenAI rules above are not applied when `Provider` contains `bedrock`. OpenAI models on Amazon Bedrock are then sent with goa-ai's input, output and cache counts, and a total of input plus output.
 - With goa-ai v0.89.0 or later, a run's ID no longer contains its parent's. An agent called by a child agent, on a `Meter` that does not know that child, gets the child's run ID as its `traceId`.
-- If one `MeteringPlanner` wraps another, both send each call, normally with the same `transactionId`, so an organization that receives both stores the call once. This normally also holds when a type of your own between the two closes a stream late. Such a type can still cause two problems:
-  - If it drops the answer of a metered call, or part of one, and uses an answer from an unmetered client instead, the two calls can be sent with one ID. An organization that receives both then stores only one of them. A metered call that goa-ai reports as failed, with token counts, is normally kept apart from the call that replaces it.
-  - If it calls on with a context that was not made from the one it was given, hides or replaces the error or changes the token counts of a failed call, or sends token counts of its own, one call can be sent with two IDs and stored twice.
-- If two such planners send to different Revenium organizations, a child agent's `parentTransactionId` can name a call that only one of the organizations has.
+- If one `MeteringPlanner` wraps another, both send each call, normally with the same `transactionId`, so an organization that receives both stores the call once. This normally also holds when a type of your own between the two closes a stream late. Such a type can still cause two kinds of problem in an organization that receives both:
+  - **Two calls stored as one.** This can happen when it replaces a metered call with a call to an unmetered client, and:
+    - it drops the answer of the metered call, or part of it, and uses the answer of the replacement,
+    - it drops the answer of the metered call, and the replacement fails with exactly the same token counts, or
+    - both calls fail, and it returns both errors with the metered call's error first.
+
+    To avoid all three, make the replacement with a metered client. For the last one it is also enough to put the replacement's error first, as in `errors.Join(replacementErr, meteredErr)`. In other cases, a metered call that fails with token counts is normally kept apart from the call that replaces it.
+  - **One call stored twice.** This can happen when:
+    - it starts the call with a context that was not made from the one it was given for that call. Examples are the context your planner was given, and a new context into which it copies the fields of the `TraceContext` one by one. Pass on the context of the call itself. To leave a deadline or a cancellation behind, use `context.WithoutCancel(ctx)` on that context.
+    - it hides or replaces the error of a failed call, or changes its token counts. Return that error as it is, or wrap it with `%w`.
+    - it sends token counts of its own, for example while several metered streams are open and one of them is read later. Do not send counts of your own.
+- If a model client of your own keeps a reply cache and gives a saved answer again with its token counts, that answer is recorded as a new call, and its tokens and cost are counted again. One `MeteringPlanner` is enough for this. Leave the token counts out of saved answers. A saved answer that is streamed is then not recorded, but one that is not streamed is still recorded as a call with zero tokens. To record nothing, look in the cache before you call the metered client.
+- If two nested planners send to different Revenium organizations, a child agent's `parentTransactionId` can name a call that only one of the organizations has.
 - If code below a metered client (for example a model client of your own) makes another metered call and passes on the context it was given, the two calls can be sent with one `transactionId`, and an organization that receives both then stores only one of them. If it is a separate call, start it from the context your planner was given instead. If your code only forwards the call to the metered client, always pass on the context it was given. Otherwise, even with only one `MeteringPlanner`, one call can be sent with two IDs and stored twice.
 
 ### MeteringSink (observability events)

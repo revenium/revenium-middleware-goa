@@ -2,7 +2,7 @@
 
 v0.2.0 is a breaking release. It moves the middleware from goa-ai v0.43.5 to v0.79.2, and goa-ai changed its planner, model and storage types between those versions. Your own planner code, your generated code and your runtime setup have to move with it.
 
-What you get for it: the middleware can now meter OpenAI cache reads and cache writes, and calls made through goa-ai's newer `PlannerModelClient`. It also records every model call of a run that it can meter, not just one. See [Known limits](#known-limits).
+What you get for it: the middleware can now meter OpenAI cache reads and cache writes, and calls made through goa-ai's newer `PlannerModelClient`. It also normally records every model call of a run that it can meter, not just one. See [Known limits](#known-limits).
 
 This guide covers planner and metering code. goa-ai has more changes than these. Read its own guide too: [Preview upgrade guide](https://github.com/goadesign/goa-ai/blob/v0.79.2/docs/runtime.md#preview-upgrade-guide).
 
@@ -83,6 +83,8 @@ If you saved a custom price, a filter or an alert in Revenium under the old name
 ### 8. Expect higher recorded usage
 
 v0.1.0 sent the run's ID as the `transactionId` of every call it recorded that used the context your planner was given. Revenium stores one record for each ID, so only one of those calls was kept. Now each recorded call normally gets a random ID of its own, unless your planner sets one. For runs with more than one recorded model call, where calls were dropped this way, recorded calls, tokens and cost go up after you upgrade, and budgets and alerts may trip sooner. Your provider bills do not change. Calls that were already dropped are not recovered.
+
+If a model client of your own gives saved answers from a reply cache together with their token counts, each one is now recorded as a new call. v0.1.0 usually hid this, because calls that shared the run's ID were stored once. [Known limits](README.md#known-limits) in the README says how to avoid it.
 
 To find a top-level run by its ID in Revenium, search by `traceId`, not `transactionId`. If the context your planner is given already holds a trace ID, set with `WithTraceContext`, search for that one instead. With goa-ai v0.79.2, a child run's own ID is no longer sent: find its calls in the top-level run's trace, by agent name. Records sent by v0.1.0 keep the run ID as their `transactionId`.
 
