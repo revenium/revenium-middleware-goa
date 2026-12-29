@@ -978,7 +978,8 @@ func TestEachProviderRequestIsRecordedOnceInARealRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.OneShotRun(context.Background(), textRequest().Messages); err != nil {
+	output, err := client.OneShotRun(context.Background(), textRequest().Messages)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -994,5 +995,11 @@ func TestEachProviderRequestIsRecordedOnceInARealRun(t *testing.T) {
 		if got := usageOf(payload); got != want[payload.IsStreamed] {
 			t.Errorf("streamed %t: sent %+v, want %+v", payload.IsStreamed, got, want[payload.IsStreamed])
 		}
+		if output.RunID == "" || payload.TraceID != output.RunID {
+			t.Errorf("trace id = %q, want the run's id %q", payload.TraceID, output.RunID)
+		}
+	}
+	if sent[0].TransactionID == "" || sent[0].TransactionID == sent[1].TransactionID {
+		t.Errorf("transaction ids %q and %q, want two different ones", sent[0].TransactionID, sent[1].TransactionID)
 	}
 }

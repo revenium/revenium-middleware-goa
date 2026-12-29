@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
-
 	"goa.design/goa-ai/runtime/agent/model"
 )
 
@@ -15,13 +13,14 @@ const iso8601 = "2006-01-02T15:04:05Z"
 // clients share it, so they build the payload the same way.
 type callRecorder struct {
 	meter          *Meter
+	runID          string
 	modelID        string
 	agentID        string
 	provider       string
 	capturePrompts bool
 }
 
-// modelCall describes one finished model call.
+// modelCall describes one model call.
 type modelCall struct {
 	req        *model.Request
 	usage      model.TokenUsage
@@ -29,7 +28,20 @@ type modelCall struct {
 	content    []model.Message
 	start      time.Time
 	streamed   bool
-	rejected   bool
+	refusal    error
+	shared     *sharedCall
+}
+
+// begin starts one model call. The run ID in a trace context is not an ID for a
+// call; any other ID there is one the planner chose.
+func (r *callRecorder) begin(ctx context.Context, call modelCall) (context.Context, modelCall) {
+	plannerID := ""
+	if tc := GetTraceContext(ctx); tc != nil && tc.TransactionID != r.runID {
+		plannerID = tc.TransactionID
+	}
+	call.start = time.Now()
+	ctx, call.shared = withSharedCall(ctx, plannerID)
+	return ctx, call
 }
 
 func (r *callRecorder) record(ctx context.Context, call modelCall) {
@@ -56,13 +68,16 @@ func (r *callRecorder) record(ctx context.Context, call modelCall) {
 		CacheReadTokenCount:     call.usage.CacheReadTokens,
 		CacheCreationTokenCount: call.usage.CacheWriteTokens,
 	}
-	if call.rejected {
+	if call.refusal != nil {
 		payload.StopReason = StopReasonError
 	}
 
-	tc := GetTraceContext(ctx)
-	payload.TransactionID = transactionID(tc, call.rejected)
-	if tc != nil {
+	if call.shared == nil {
+		call.shared = &sharedCall{}
+	}
+	call.shared.observe(call.usage, call.refusal)
+	payload.TransactionID = call.shared.transactionID()
+	if tc := GetTraceContext(ctx); tc != nil {
 		payload.TraceID = tc.TraceID
 		payload.TraceName = tc.TraceName
 		payload.TraceType = tc.TraceType
@@ -73,6 +88,7 @@ func (r *callRecorder) record(ctx context.Context, call modelCall) {
 		populatePromptFields(payload, call.req, call.content)
 	}
 
+	r.meter.recordCall(r.runID, payload.TransactionID)
 	r.meter.SendAsync(ctx, payload)
 }
 
@@ -83,7 +99,7 @@ func (r *callRecorder) recordRejected(ctx context.Context, call modelCall, err e
 		return
 	}
 	call.usage = usage
-	call.rejected = true
+	call.refusal = err
 	r.record(ctx, call)
 }
 
@@ -94,16 +110,4 @@ func (r *callRecorder) resolveModel(req *model.Request) string {
 		return req.Model
 	}
 	return r.modelID
-}
-
-// transactionID gives a rejected call an ID of its own, so that it and a later
-// retry are separate records.
-func transactionID(tc *TraceContext, rejected bool) string {
-	if rejected {
-		return uuid.New().String()
-	}
-	if tc == nil {
-		return ""
-	}
-	return tc.TransactionID
 }

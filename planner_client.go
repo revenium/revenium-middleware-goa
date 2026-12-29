@@ -2,7 +2,6 @@ package revenium
 
 import (
 	"context"
-	"time"
 
 	"goa.design/goa-ai/runtime/agent/model"
 	"goa.design/goa-ai/runtime/agent/planner"
@@ -18,7 +17,7 @@ type meteringPlannerClient struct {
 }
 
 func (c *meteringPlannerClient) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
-	call := modelCall{req: req, start: time.Now()}
+	ctx, call := c.recorder.begin(ctx, modelCall{req: req})
 	resp, err := c.inner.Complete(ctx, req)
 	if err != nil {
 		c.recorder.recordRejected(ctx, call, err)
@@ -33,7 +32,7 @@ func (c *meteringPlannerClient) Complete(ctx context.Context, req *model.Request
 }
 
 func (c *meteringPlannerClient) Stream(ctx context.Context, req *model.Request) (planner.StreamSummary, error) {
-	call := modelCall{req: req, start: time.Now(), streamed: true}
+	ctx, call := c.recorder.begin(ctx, modelCall{req: req, streamed: true})
 	summary, err := c.inner.Stream(ctx, req)
 	if err != nil {
 		c.recorder.recordRejected(ctx, call, err)
