@@ -84,7 +84,7 @@ If you saved a custom price, a filter or an alert in Revenium under the old name
 
 v0.1.0 sent the run's ID as the `transactionId` of every call it recorded that used the context your planner was given. Revenium stores one record for each ID, so only one of those calls was kept. Now each recorded call normally gets a random ID of its own, unless your planner sets one. For runs with more than one recorded model call, where calls were dropped this way, recorded calls, tokens and cost go up after you upgrade, and budgets and alerts may trip sooner. Your provider bills do not change. Calls that were already dropped are not recovered.
 
-If a model client of your own gives saved answers from a reply cache together with their token counts, each one is now recorded as a new call. v0.1.0 usually hid this, because calls that shared the run's ID were stored once. [Known limits](README.md#known-limits) in the README says how to avoid it.
+If a model client of your own gives saved answers from a reply cache together with their token counts, each one is now normally recorded as a new call. v0.1.0 usually hid this, because calls that shared the run's ID were stored once. [Known limits](README.md#known-limits) in the README says how to avoid it.
 
 To find a top-level run by its ID in Revenium, search by `traceId`, not `transactionId`. If the context your planner is given already holds a trace ID, set with `WithTraceContext`, search for that one instead. With goa-ai v0.79.2, a child run's own ID is no longer sent: find its calls in the top-level run's trace, by agent name. Records sent by v0.1.0 keep the run ID as their `transactionId`.
 

@@ -15,8 +15,8 @@ type sharedCallKey struct{}
 // sharedCall is a model call as one recorder sees it. Nested MeteringPlanners
 // each see the same call, so a recorder looks at the calls made inside its own
 // and takes the ID of the one that is the same call. The inner call may still
-// be open: its ID is then chosen early, and it sends that ID when it closes,
-// unless it is refused first.
+// be open: its ID is then chosen early, and if it is recorded when it closes it
+// sends that ID, unless it is refused first.
 type sharedCall struct {
 	plannerID string
 
@@ -138,10 +138,10 @@ func (c *sharedCall) mayStillCount() bool {
 	return c.openStream && !c.counted
 }
 
-// countsCarrier returns the innermost error that still has the counts, found in
-// the order model.UsageFromError looks. A recorded refusal always has counts, and
-// only goa-ai's own errors hold them. Those are pointers made for one call, so
-// the result is safe to compare.
+// countsCarrier returns the innermost error that has counts, found in the order
+// model.UsageFromError looks. A recorded refusal always has counts, and only
+// goa-ai's own errors hold them. Those are pointers, normally made for one call,
+// so the result is safe to compare.
 func countsCarrier(err error) error {
 	for _, cause := range directCauses(err) {
 		if model.UsageFromError(cause) != nil {

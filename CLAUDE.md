@@ -39,7 +39,7 @@ The middleware uses a **decorator/wrapper pattern** with two integration points 
 - **meteringProvider** (`model_client.go`): goa-ai provider middleware that meters `ModelClient()` calls
 - **meteringPlannerClient** (`planner_client.go`): Wraps `planner.PlannerModelClient` to meter its calls
 - **callRecorder** (`call_recorder.go`): Builds the payload for both clients
-- **sharedCall** (`shared_call.go`): Gives one model call one transaction ID when nested recorders see it, also when a stream closes late
+- **sharedCall** (`shared_call.go`): Normally gives one model call one transaction ID when nested recorders see it, also when a stream closes late
 - **meteredTokens** (`token_usage.go`): Works out the input and total counts, with OpenAI's cache rules
 - **Config** (`config.go`) — Functional options pattern with environment variable fallback
 - **TraceContext** (`context.go`) — Context-based trace correlation across agent boundaries
