@@ -693,32 +693,45 @@ func TestRefusedCallAnsweredByAnUnmeteredClientIsARecordOfItsOwn(t *testing.T) {
 }
 
 func TestRefusedCallAndItsRefusedBackupAreTwoRecordsWhenBothErrorsAreReported(t *testing.T) {
+	const countsKept = "backup's counts kept around the metered call's error"
 	reports := map[string]func(primary, backup error) error{
 		"joined":  func(primary, backup error) error { return errors.Join(backup, primary) },
 		"wrapped": func(primary, backup error) error { return fmt.Errorf("fallback: %w (primary: %w)", backup, primary) },
-		"backup's counts kept around the metered call's error": func(primary, backup error) error {
+		countsKept: func(primary, backup error) error {
 			return model.RetainUsage(fmt.Errorf("fallback: %v, after primary: %w", backup, primary), *model.UsageFromError(backup))
 		},
 	}
 	for name, report := range reports {
-		for callName, call := range allCalls {
-			primary, backup := refusedReply(300, 20), refusedReply(700, 50)
-			check := func(t *testing.T, api *meteringAPI, err error) {
-				t.Helper()
-				if err == nil {
-					t.Error("planner got no error for two refused calls")
+		primary := refusedReply(300, 20)
+		backups := map[string]scriptedReply{"": refusedReply(700, 50)}
+		// With equal counts the last report is a known limit: one record.
+		if name != countsKept {
+			backups["/equal counts"] = refusedReply(300, 20)
+		}
+		for counts, backup := range backups {
+			for callName, call := range allCalls {
+				check := func(t *testing.T, api *meteringAPI, err error) {
+					t.Helper()
+					if err == nil {
+						t.Error("planner got no error for two refused calls")
+					}
+					wantIDs(t, api, 2, 2)
+					wantCountsByCall(t, api, primary, backup)
+					for _, payload := range api.sent() {
+						if got := usageOf(payload); got != primary.sentUsage() && got != backup.sentUsage() {
+							t.Errorf("sent counts %+v, which neither call had", got)
+						}
+					}
 				}
-				wantIDs(t, api, 2, 2)
-				wantCountsByCall(t, api, primary, backup)
+				t.Run(name+"/"+callName+counts, func(t *testing.T) {
+					api, layer := newMeteringAPI(t), failAfterBackup(scripted(backup), report)
+					check(t, api, planNested(t, api.meter, scripted(primary), []customerLayer{layer}, calls(1, call)))
+				})
+				t.Run("one planner/"+name+"/"+callName+counts, func(t *testing.T) {
+					api, layer := newMeteringAPI(t), failAfterBackup(scripted(backup), report)
+					check(t, api, planRouted(t, api.meter, scripted(primary), layer, calls(1, call)))
+				})
 			}
-			t.Run(name+"/"+callName, func(t *testing.T) {
-				api, layer := newMeteringAPI(t), failAfterBackup(scripted(backup), report)
-				check(t, api, planNested(t, api.meter, scripted(primary), []customerLayer{layer}, calls(1, call)))
-			})
-			t.Run("one planner/"+name+"/"+callName, func(t *testing.T) {
-				api, layer := newMeteringAPI(t), failAfterBackup(scripted(backup), report)
-				check(t, api, planRouted(t, api.meter, scripted(primary), layer, calls(1, call)))
-			})
 		}
 	}
 }
