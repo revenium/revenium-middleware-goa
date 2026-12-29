@@ -20,8 +20,9 @@ type TraceContext struct {
 	TraceType string
 
 	// TransactionID is the run ID in a context made by MeteringPlanner, and each
-	// recorded call then gets an ID of its own. Any other ID set here is sent as the
-	// ID of the call made with this context, unless that call is sent as failed.
+	// recorded call then gets an ID of its own. Any other ID set here is normally
+	// sent as the ID of the call made with this context. A call sent as failed
+	// normally gets a new one.
 	TransactionID string
 
 	// ParentTxnID is the ID of a model call made by the parent run, if one is

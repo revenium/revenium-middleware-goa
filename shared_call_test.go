@@ -1,0 +1,698 @@
+package revenium
+
+import (
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"sync"
+	"testing"
+
+	"goa.design/goa-ai/runtime/agent/model"
+	"goa.design/goa-ai/runtime/agent/planner"
+	"goa.design/goa-ai/runtime/agent/rawjson"
+	"goa.design/goa-ai/runtime/agent/run"
+)
+
+// scriptedReply is one answer of a scriptedProvider. A failure is what the call
+// ends with, after the early counts if there are any.
+type scriptedReply struct {
+	input, output  int
+	earlyInput     int
+	failure        error
+	toolNotOffered bool
+}
+
+func (r scriptedReply) usage() model.TokenUsage {
+	return model.TokenUsage{
+		Model: claudeModel, InputTokens: r.input, OutputTokens: r.output, TotalTokens: r.input + r.output,
+	}
+}
+
+func (r scriptedReply) response() *model.Response {
+	var part model.Part = model.TextPart{Text: "Hello"}
+	stopReason := "end_turn"
+	if r.toolNotOffered {
+		part = model.ToolUsePart{ID: "call-1", Name: "not.offered", Input: rawjson.Message(`{}`)}
+		stopReason = "tool_use"
+	}
+	return &model.Response{
+		Content: []model.Message{{Role: model.ConversationRoleAssistant, Parts: []model.Part{part}}},
+		Usage:   r.usage(), StopReason: stopReason,
+	}
+}
+
+func (r scriptedReply) stream() *endingStream {
+	if r.failure != nil {
+		stream := &endingStream{failure: r.failure}
+		if r.earlyInput > 0 {
+			early := model.TokenUsage{Model: claudeModel, InputTokens: r.earlyInput, TotalTokens: r.earlyInput}
+			stream.chunks = []model.Chunk{model.UsageChunk{Usage: early}}
+		}
+		return stream
+	}
+	response := r.response()
+	stream := &endingStream{stubStream: stubStream{response: response}}
+	if !r.toolNotOffered {
+		stream.chunks = append(stream.chunks, model.TextChunk{Message: response.Content[0]})
+	}
+	stream.chunks = append(stream.chunks,
+		model.UsageChunk{Usage: response.Usage}, model.StopChunk{Reason: response.StopReason})
+	return stream
+}
+
+// endingStream is a stubStream that can end with a failure.
+type endingStream struct {
+	stubStream
+	failure error
+}
+
+func (s *endingStream) Recv() (model.Chunk, error) {
+	chunk, err := s.stubStream.Recv()
+	if err == io.EOF && s.failure != nil {
+		return nil, s.failure
+	}
+	return chunk, err
+}
+
+// scriptedProvider gives its replies in order, one for each call.
+type scriptedProvider struct {
+	mu      sync.Mutex
+	replies []scriptedReply
+}
+
+func scripted(replies ...scriptedReply) *scriptedProvider {
+	return &scriptedProvider{replies: slices.Clone(replies)}
+}
+
+func (p *scriptedProvider) next() scriptedReply {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reply := p.replies[0]
+	p.replies = p.replies[1:]
+	return reply
+}
+
+func (p *scriptedProvider) Complete(context.Context, *model.Request) (*model.Response, error) {
+	reply := p.next()
+	if reply.failure != nil {
+		return nil, reply.failure
+	}
+	return reply.response(), nil
+}
+
+func (p *scriptedProvider) Stream(context.Context, *model.Request) (model.Streamer, error) {
+	return p.next().stream(), nil
+}
+
+// customerLayer is what a customer's own type between two MeteringPlanners does
+// to the model client it is given.
+type customerLayer func(model.Provider) model.Provider
+
+type customerContext struct {
+	planner.PlannerContext
+	t     *testing.T
+	layer customerLayer
+}
+
+func (c customerContext) ModelClient(id string) (model.Client, bool) {
+	metered, _ := c.PlannerContext.ModelClient(id)
+	client, err := model.WrapClient(metered, c.layer)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return client, true
+}
+
+func (c customerContext) PlannerModelClient(id string) (planner.PlannerModelClient, bool) {
+	client, _ := c.ModelClient(id)
+	return fakePlannerContext{client: client}.PlannerModelClient(id)
+}
+
+// customerProvider replaces one or both ways to call a model.
+type customerProvider struct {
+	model.Provider
+	complete func(context.Context, *model.Request) (*model.Response, error)
+	stream   func(context.Context, *model.Request) (model.Streamer, error)
+}
+
+func (p customerProvider) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
+	if p.complete == nil {
+		return p.Provider.Complete(ctx, req)
+	}
+	return p.complete(ctx, req)
+}
+
+func (p customerProvider) Stream(ctx context.Context, req *model.Request) (model.Streamer, error) {
+	if p.stream == nil {
+		return p.Provider.Stream(ctx, req)
+	}
+	return p.stream(ctx, req)
+}
+
+func passOn(metered model.Provider) model.Provider { return metered }
+
+func changeStream(change func(model.Streamer) model.Streamer) customerLayer {
+	return func(metered model.Provider) model.Provider {
+		return customerProvider{Provider: metered, stream: func(ctx context.Context, req *model.Request) (model.Streamer, error) {
+			stream, err := metered.Stream(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return change(stream), nil
+		}}
+	}
+}
+
+// planNested runs one turn of len(layers)+1 nested MeteringPlanners. The first
+// layer is the one nearest the provider.
+func planNested(t *testing.T, meter *Meter, provider model.Provider, layers []customerLayer, turn turnFunc) error {
+	t.Helper()
+	rc := run.Context{RunID: "run-1"}
+	metered := func(inner planner.Planner) *MeteringPlanner {
+		return &MeteringPlanner{Inner: inner, Meter: meter, AgentID: "demo.assistant"}
+	}
+	var next planner.Planner = planFunc(func(ctx context.Context, agent planner.PlannerContext) (*planner.PlanResult, error) {
+		return nil, turn(ctx, agent)
+	})
+	for _, layer := range slices.Backward(layers) {
+		below := metered(next)
+		next = planFunc(func(ctx context.Context, agent planner.PlannerContext) (*planner.PlanResult, error) {
+			return below.PlanStart(ctx, &planner.PlanInput{
+				Agent: customerContext{PlannerContext: agent, t: t, layer: layer}, RunContext: rc,
+			})
+		})
+	}
+	_, err := metered(next).PlanStart(context.Background(), &planner.PlanInput{
+		Agent: fakePlannerContext{client: stubClient(t, provider)}, RunContext: rc,
+	})
+	return err
+}
+
+// postponed holds what the customer's code does after the turn.
+type postponed struct{ steps []func() }
+
+func (p *postponed) add(step func()) { p.steps = append(p.steps, step) }
+
+// finish also runs the steps that other steps add.
+func (p *postponed) finish() {
+	for len(p.steps) > 0 {
+		step := p.steps[0]
+		p.steps = p.steps[1:]
+		step()
+	}
+}
+
+func (p *postponed) close(stream model.Streamer) { p.add(func() { _ = stream.Close() }) }
+
+type closeWith struct {
+	model.Streamer
+	close func()
+}
+
+func (s closeWith) Close() error {
+	s.close()
+	return nil
+}
+
+func (p *postponed) closeLate() customerLayer {
+	return changeStream(func(stream model.Streamer) model.Streamer {
+		return closeWith{stream, func() { p.close(stream) }}
+	})
+}
+
+func readToEnd(stream model.Streamer) {
+	for {
+		if _, err := stream.Recv(); err != nil {
+			return
+		}
+	}
+}
+
+// answerFrom reads the metered stream and then answers with the fallback's.
+func answerFrom(fallback model.Provider, closeMetered func(model.Streamer)) customerLayer {
+	return func(metered model.Provider) model.Provider {
+		return customerProvider{Provider: metered, stream: func(ctx context.Context, req *model.Request) (model.Streamer, error) {
+			stream, err := metered.Stream(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			readToEnd(stream)
+			closeMetered(stream)
+			return fallback.Stream(ctx, req)
+		}}
+	}
+}
+
+// answerBefore answers with the fallback's stream after the first few chunks of
+// the metered one, which goes on after the turn.
+func (p *postponed) answerBefore(fallback model.Provider, chunksRead int) customerLayer {
+	return func(metered model.Provider) model.Provider {
+		return customerProvider{Provider: metered, stream: func(ctx context.Context, req *model.Request) (model.Streamer, error) {
+			stream, err := metered.Stream(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			for range chunksRead {
+				if _, err := stream.Recv(); err != nil {
+					return nil, err
+				}
+			}
+			p.add(func() {
+				readToEnd(stream)
+				_ = stream.Close()
+			})
+			return fallback.Stream(ctx, req)
+		}}
+	}
+}
+
+// twoMeteredStreams makes two metered calls and answers with one of them.
+func twoMeteredStreams(answer int, closeStream func(model.Streamer)) customerLayer {
+	return func(metered model.Provider) model.Provider {
+		return customerProvider{Provider: metered, stream: func(ctx context.Context, req *model.Request) (model.Streamer, error) {
+			var streams [2]model.Streamer
+			for i := range streams {
+				stream, err := metered.Stream(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				streams[i] = stream
+			}
+			unused := streams[1-answer]
+			readToEnd(unused)
+			closeStream(unused)
+			return closeWith{streams[answer], func() { closeStream(streams[answer]) }}, nil
+		}}
+	}
+}
+
+// checkedProvider puts goa-ai's own check of a reply above a provider.
+type checkedProvider struct{ client model.Client }
+
+func (p checkedProvider) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
+	return p.client.Complete(ctx, req)
+}
+
+func (p checkedProvider) Stream(ctx context.Context, req *model.Request) (model.Streamer, error) {
+	stream, err := p.client.Stream(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return stream, nil
+}
+
+func closeNow(stream model.Streamer) { _ = stream.Close() }
+
+func refusedReply(input, output int) scriptedReply {
+	reply := scriptedReply{input: input, output: output}
+	reply.failure = model.RetainUsage(errors.New("refused"), reply.usage())
+	return reply
+}
+
+func withOwnTransactionID(id string, turn turnFunc) turnFunc {
+	return func(ctx context.Context, agent planner.PlannerContext) error {
+		own := *GetTraceContext(ctx)
+		own.TransactionID = id
+		return turn(WithTraceContext(ctx, &own), agent)
+	}
+}
+
+func wantIDs(t *testing.T, api *meteringAPI, payloads, different int) {
+	t.Helper()
+	ids := transactionIDs(api.sent())
+	if len(ids) != payloads || len(distinct(ids)) != different || slices.Contains(ids, "") {
+		t.Errorf("sent ids %q, want %d payloads with %d different ids", ids, payloads, different)
+	}
+	if last := api.meter.lastCall("run-1"); !slices.Contains(ids, last) {
+		t.Errorf("a child run would name call %q as its parent, which is not one of the sent ids %q", last, ids)
+	}
+}
+
+func TestNestedPlannersSendOneIDForEachStreamedCall(t *testing.T) {
+	answer, otherAnswer := scriptedReply{input: 500, output: 100}, scriptedReply{input: 700, output: 50}
+	refused := refusedReply(300, 20)
+	refusedByCheck := scriptedReply{input: 400, output: 30, toolNotOffered: true}
+
+	cases := map[string]struct {
+		metered      []scriptedReply
+		layers       func(*postponed) []customerLayer
+		ownID        bool
+		turnFails    bool
+		payloads     int
+		differentIDs int
+	}{
+		"closed late": {
+			metered:  []scriptedReply{answer},
+			layers:   func(later *postponed) []customerLayer { return []customerLayer{later.closeLate()} },
+			payloads: 2, differentIDs: 1,
+		},
+		"never closed": {
+			metered: []scriptedReply{answer},
+			layers: func(*postponed) []customerLayer {
+				return []customerLayer{changeStream(func(stream model.Streamer) model.Streamer {
+					return closeWith{stream, func() {}}
+				})}
+			},
+			payloads: 1, differentIDs: 1,
+		},
+		"closed late, planner's own ID": {
+			metered: []scriptedReply{answer}, ownID: true,
+			layers:   func(later *postponed) []customerLayer { return []customerLayer{later.closeLate()} },
+			payloads: 2, differentIDs: 1,
+		},
+		"refused, closed late": {
+			metered: []scriptedReply{refused}, turnFails: true,
+			layers:   func(later *postponed) []customerLayer { return []customerLayer{later.closeLate()} },
+			payloads: 2, differentIDs: 1,
+		},
+		"refused, then answered by an unmetered client": {
+			metered: []scriptedReply{refused},
+			layers: func(*postponed) []customerLayer {
+				return []customerLayer{answerFrom(scripted(answer), closeNow)}
+			},
+			payloads: 2, differentIDs: 2,
+		},
+		"refused and closed late, then answered by an unmetered client": {
+			metered: []scriptedReply{refused},
+			layers: func(later *postponed) []customerLayer {
+				return []customerLayer{answerFrom(scripted(answer), later.close)}
+			},
+			payloads: 2, differentIDs: 2,
+		},
+		"refused, then answered by an unmetered client, planner's own ID": {
+			metered: []scriptedReply{refused}, ownID: true,
+			layers: func(*postponed) []customerLayer {
+				return []customerLayer{answerFrom(scripted(answer), closeNow)}
+			},
+			payloads: 2, differentIDs: 2,
+		},
+		"refused, then refused by an unmetered client with equal counts": {
+			metered: []scriptedReply{refused}, turnFails: true,
+			layers: func(*postponed) []customerLayer {
+				return []customerLayer{answerFrom(scripted(refusedReply(300, 20)), closeNow)}
+			},
+			payloads: 2, differentIDs: 2,
+		},
+		"answer dropped, then refused by an unmetered client": {
+			metered: []scriptedReply{answer}, turnFails: true,
+			layers: func(*postponed) []customerLayer {
+				return []customerLayer{answerFrom(scripted(refused), closeNow)}
+			},
+			payloads: 2, differentIDs: 2,
+		},
+		"refused by goa-ai's check between the planners": {
+			metered: []scriptedReply{refusedByCheck}, turnFails: true,
+			layers: func(*postponed) []customerLayer {
+				return []customerLayer{func(metered model.Provider) model.Provider {
+					return checkedProvider{stubClient(t, metered)}
+				}}
+			},
+			payloads: 2, differentIDs: 1,
+		},
+		"refused by goa-ai's check between the planners, closed late": {
+			metered: []scriptedReply{refusedByCheck}, turnFails: true,
+			layers: func(later *postponed) []customerLayer {
+				return []customerLayer{func(metered model.Provider) model.Provider {
+					return checkedProvider{stubClient(t, later.closeLate()(metered))}
+				}}
+			},
+			payloads: 2, differentIDs: 1,
+		},
+		"an answer, then a refused call, the answer is used": {
+			metered: []scriptedReply{answer, refused},
+			layers: func(*postponed) []customerLayer {
+				return []customerLayer{twoMeteredStreams(0, closeNow)}
+			},
+			payloads: 3, differentIDs: 2,
+		},
+		"an answer, then a refused call, the answer is used, both closed late": {
+			metered: []scriptedReply{answer, refused},
+			layers: func(later *postponed) []customerLayer {
+				return []customerLayer{twoMeteredStreams(0, later.close)}
+			},
+			payloads: 3, differentIDs: 2,
+		},
+		"two answers, both closed late": {
+			metered: []scriptedReply{answer, otherAnswer},
+			layers: func(later *postponed) []customerLayer {
+				return []customerLayer{twoMeteredStreams(1, later.close)}
+			},
+			payloads: 3, differentIDs: 2,
+		},
+		"customer's own counts first, metered stream read later": {
+			metered: []scriptedReply{answer},
+			layers: func(later *postponed) []customerLayer {
+				return []customerLayer{later.answerBefore(scripted(answer), 0)}
+			},
+			payloads: 2, differentIDs: 1,
+		},
+		"three planners, closed late nearest the provider": {
+			metered:  []scriptedReply{answer},
+			layers:   func(later *postponed) []customerLayer { return []customerLayer{later.closeLate(), passOn} },
+			payloads: 3, differentIDs: 1,
+		},
+		"three planners, closed late nearest the planner": {
+			metered:  []scriptedReply{answer},
+			layers:   func(later *postponed) []customerLayer { return []customerLayer{passOn, later.closeLate()} },
+			payloads: 3, differentIDs: 1,
+		},
+		"three planners, closed late at both places": {
+			metered: []scriptedReply{answer},
+			layers: func(later *postponed) []customerLayer {
+				return []customerLayer{later.closeLate(), later.closeLate()}
+			},
+			payloads: 3, differentIDs: 1,
+		},
+	}
+	for name, tc := range cases {
+		for callName, call := range streamCalls {
+			t.Run(name+"/"+callName, func(t *testing.T) {
+				api, later := newMeteringAPI(t), &postponed{}
+				turn := calls(1, call)
+				if tc.ownID {
+					turn = withOwnTransactionID("planner-id", turn)
+				}
+				err := planNested(t, api.meter, scripted(tc.metered...), tc.layers(later), turn)
+				if (err != nil) != tc.turnFails {
+					t.Errorf("planner got error %v, want one: %t", err, tc.turnFails)
+				}
+				later.finish()
+				wantIDs(t, api, tc.payloads, tc.differentIDs)
+			})
+		}
+	}
+}
+
+// An unmetered client answers while the metered stream is still open. The
+// metered call is another call, but that is only certain once it is refused.
+func TestMeteredStreamThatEndsAfterAnUnmeteredAnswer(t *testing.T) {
+	refusedEarlyCounts := refusedReply(300, 20)
+	refusedEarlyCounts.earlyInput = 300
+	outcomes := map[string]struct {
+		metered      scriptedReply
+		chunksRead   int
+		differentIDs int
+	}{
+		"refused with no early counts": {metered: refusedReply(300, 20), differentIDs: 2},
+		"refused after early counts":   {metered: refusedEarlyCounts, chunksRead: 1, differentIDs: 2},
+		"answered":                     {metered: scriptedReply{input: 500, output: 100}, differentIDs: 1},
+	}
+	for name, tc := range outcomes {
+		for callName, call := range streamCalls {
+			for _, ownID := range []bool{false, true} {
+				turn := calls(1, call)
+				suffix := "/" + callName
+				if ownID {
+					turn = withOwnTransactionID("planner-id", turn)
+					suffix += "/planner's own ID"
+				}
+				play := func(t *testing.T, layersAbove ...customerLayer) *meteringAPI {
+					t.Helper()
+					api, later := newMeteringAPI(t), &postponed{}
+					unmetered := scripted(scriptedReply{input: 700, output: 50})
+					layers := append(layersAbove, later.answerBefore(unmetered, tc.chunksRead))
+					if err := planNested(t, api.meter, scripted(tc.metered), layers, turn); err != nil {
+						t.Fatal(err)
+					}
+					later.finish()
+					return api
+				}
+				t.Run("two planners/"+name+suffix, func(t *testing.T) {
+					wantIDs(t, play(t), 2, tc.differentIDs)
+				})
+				t.Run("three planners/"+name+suffix, func(t *testing.T) {
+					wantIDs(t, play(t, passOn), 3, tc.differentIDs)
+				})
+			}
+		}
+	}
+}
+
+func TestRefusedCallAnsweredByAnUnmeteredClientIsARecordOfItsOwn(t *testing.T) {
+	for callName, call := range allCalls {
+		t.Run(callName, func(t *testing.T) {
+			api := newMeteringAPI(t)
+			unmetered := fakePlannerContext{client: stubClient(t, scripted(scriptedReply{input: 700, output: 50}))}
+			rc := run.Context{RunID: "run-1"}
+			inside := &MeteringPlanner{Meter: api.meter, AgentID: "demo.assistant", Inner: planFunc(
+				func(ctx context.Context, agent planner.PlannerContext) (*planner.PlanResult, error) {
+					return nil, call(ctx, agent, textRequest())
+				})}
+			outside := &MeteringPlanner{Meter: api.meter, AgentID: "demo.assistant", Inner: planFunc(
+				func(ctx context.Context, agent planner.PlannerContext) (*planner.PlanResult, error) {
+					return inside.PlanStart(ctx, &planner.PlanInput{
+						Agent: secondTry{PlannerContext: agent, t: t, fallback: unmetered}, RunContext: rc,
+					})
+				})}
+			if _, err := outside.PlanStart(context.Background(), &planner.PlanInput{
+				Agent: fakePlannerContext{client: stubClient(t, scripted(refusedReply(300, 20)))}, RunContext: rc,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			wantIDs(t, api, 2, 2)
+		})
+	}
+}
+
+func TestSlowMeteredCallEndingAfterAnUnmeteredAnswerIsARecordOfItsOwn(t *testing.T) {
+	for callName, call := range completeCalls {
+		t.Run(callName, func(t *testing.T) {
+			api := newMeteringAPI(t)
+			unmetered, metered := scripted(scriptedReply{input: 700, output: 50}), scripted(scriptedReply{input: 500, output: 100})
+			started, answered, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			slow := customerProvider{Provider: metered, complete: func(ctx context.Context, req *model.Request) (*model.Response, error) {
+				close(started)
+				<-answered
+				return metered.Complete(ctx, req)
+			}}
+			impatient := func(metered model.Provider) model.Provider {
+				return customerProvider{Provider: metered, complete: func(ctx context.Context, req *model.Request) (*model.Response, error) {
+					go func() {
+						defer close(ended)
+						_, _ = metered.Complete(ctx, req)
+					}()
+					<-started
+					return unmetered.Complete(ctx, req)
+				}}
+			}
+			err := planNested(t, api.meter, slow, []customerLayer{impatient}, calls(1, call))
+			close(answered)
+			<-ended
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantIDs(t, api, 2, 2)
+		})
+	}
+}
+
+// uncomparableError panics when it is compared with ==, as an error returned by
+// value can when it holds a decoded reply.
+type uncomparableError struct {
+	body  any
+	cause error
+}
+
+func (e uncomparableError) Error() string { return "refused" }
+func (e uncomparableError) Unwrap() error { return e.cause }
+
+func TestRefusalThatCannotBeComparedIsRecordedOnce(t *testing.T) {
+	refused := refusedReply(300, 20)
+	refused.failure = uncomparableError{body: map[string]any{"code": 1}, cause: refused.failure}
+	for callName, call := range allCalls {
+		t.Run(callName, func(t *testing.T) {
+			api := newMeteringAPI(t)
+			if err := planNested(t, api.meter, scripted(refused), []customerLayer{passOn}, calls(1, call)); err == nil {
+				t.Error("planner got no error for a refused call")
+			}
+			wantIDs(t, api, 2, 1)
+		})
+	}
+}
+
+// copiedStream is read from a channel that a goroutine of the customer fills.
+type copiedStream struct {
+	model.Streamer
+	received chan receivedChunk
+}
+
+type receivedChunk struct {
+	chunk model.Chunk
+	err   error
+}
+
+func (s copiedStream) Recv() (model.Chunk, error) {
+	next := <-s.received
+	return next.chunk, next.err
+}
+
+func (s copiedStream) Close() error { return nil }
+
+func copyInBackground(background *sync.WaitGroup) customerLayer {
+	return changeStream(func(stream model.Streamer) model.Streamer {
+		copied := copiedStream{Streamer: stream, received: make(chan receivedChunk, 1)}
+		background.Go(func() {
+			defer func() { _ = stream.Close() }()
+			for {
+				chunk, err := stream.Recv()
+				copied.received <- receivedChunk{chunk, err}
+				if err != nil {
+					return
+				}
+			}
+		})
+		return copied
+	})
+}
+
+func closeInBackground(background *sync.WaitGroup) customerLayer {
+	return changeStream(func(stream model.Streamer) model.Streamer {
+		return closeWith{stream, func() { background.Go(func() { _ = stream.Close() }) }}
+	})
+}
+
+func TestStreamClosedInTheBackgroundHasOneID(t *testing.T) {
+	const times = 200
+	layers := map[string]func(*sync.WaitGroup) []customerLayer{
+		"closed by a goroutine": func(background *sync.WaitGroup) []customerLayer {
+			return []customerLayer{closeInBackground(background)}
+		},
+		"copied by a goroutine": func(background *sync.WaitGroup) []customerLayer {
+			return []customerLayer{copyInBackground(background)}
+		},
+		"three planners, copied by a goroutine at both places": func(background *sync.WaitGroup) []customerLayer {
+			return []customerLayer{copyInBackground(background), copyInBackground(background)}
+		},
+	}
+	for name, between := range layers {
+		for callName, call := range streamCalls {
+			t.Run(name+"/"+callName, func(t *testing.T) {
+				api := newMeteringAPI(t)
+				var background sync.WaitGroup
+				planners := len(between(&background)) + 1
+				for i := range times {
+					provider := scripted(scriptedReply{input: i + 1, output: 1})
+					if err := planNested(t, api.meter, provider, between(&background), calls(1, call)); err != nil {
+						t.Fatal(err)
+					}
+					background.Wait()
+					api.meter.Flush()
+				}
+				idsByCall := map[int][]string{}
+				for _, payload := range api.sent() {
+					idsByCall[payload.InputTokenCount] = append(idsByCall[payload.InputTokenCount], payload.TransactionID)
+				}
+				wrong := 0
+				for i := range times {
+					if ids := idsByCall[i+1]; len(ids) != planners || len(distinct(ids)) != 1 {
+						wrong++
+					}
+				}
+				if wrong > 0 {
+					t.Errorf("%d of %d calls were not sent %d times with one id", wrong, times, planners)
+				}
+			})
+		}
+	}
+}

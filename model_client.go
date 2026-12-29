@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"time"
 
 	"goa.design/goa-ai/runtime/agent/model"
 )
@@ -19,8 +18,7 @@ type meteringProvider struct {
 }
 
 func (p *meteringProvider) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
-	ctx, sharedID := withSharedTransactionID(ctx)
-	call := modelCall{req: req, start: time.Now(), sharedID: sharedID}
+	ctx, call := p.recorder.begin(ctx, modelCall{req: req})
 	resp, err := p.inner.Complete(ctx, req)
 	if err != nil {
 		p.recorder.recordRejected(ctx, call, err)
@@ -44,17 +42,17 @@ func (p *meteringProvider) CountTokens(ctx context.Context, req *model.Request) 
 }
 
 func (p *meteringProvider) Stream(ctx context.Context, req *model.Request) (model.Streamer, error) {
-	ctx, sharedID := withSharedTransactionID(ctx)
-	start := time.Now()
+	ctx, call := p.recorder.begin(ctx, modelCall{req: req, streamed: true})
 	streamer, err := p.inner.Stream(ctx, req)
 	if err != nil || streamer == nil {
 		return streamer, err
 	}
+	call.shared.setOpenStream(true)
 	return &meteringStreamer{
 		inner:    streamer,
 		recorder: p.recorder,
 		ctx:      ctx,
-		call:     modelCall{req: req, start: start, streamed: true, sharedID: sharedID},
+		call:     call,
 	}, nil
 }
 
@@ -82,7 +80,8 @@ func (s *meteringStreamer) Recv() (model.Chunk, error) {
 	}
 	if usage, ok := rejectedUsage(err); ok {
 		s.call.usage = usage
-		s.call.rejected = true
+		s.call.refusal = err
+		s.call.shared.observe(usage, err)
 	}
 	return chunk, err
 }
@@ -96,6 +95,13 @@ func (s *meteringStreamer) addUsage(delta model.TokenUsage) {
 	usage.CacheWriteTokens += delta.CacheWriteTokens
 	usage.Model = delta.Model
 	usage.ModelClass = delta.ModelClass
+	if s.hasTokens() {
+		s.call.shared.observe(*usage, s.call.refusal)
+	}
+}
+
+func (s *meteringStreamer) hasTokens() bool {
+	return s.call.usage.InputTokens > 0 || s.call.usage.OutputTokens > 0
 }
 
 func (s *meteringStreamer) Response() *model.Response {
@@ -108,7 +114,8 @@ func (s *meteringStreamer) Close() error {
 		return err
 	}
 	s.closed = true
-	if s.call.rejected || s.call.usage.InputTokens > 0 || s.call.usage.OutputTokens > 0 {
+	s.call.shared.setOpenStream(false)
+	if s.call.refusal != nil || s.hasTokens() {
 		s.call.content = assistantText(s.responseText.String())
 		s.recorder.record(s.ctx, s.call)
 	}

@@ -70,8 +70,8 @@ func (p *MeteringPlanner) resolveProvider() string {
 
 func (p *MeteringPlanner) ensureTraceContext(ctx context.Context, rc run.Context) context.Context {
 	// A run can be started from inside another run's model call. Its calls are
-	// not that call, so they must not report their IDs to it.
-	ctx = withoutSharedTransactionID(ctx)
+	// not that call, so that call must not take their IDs.
+	ctx = withoutSharedCall(ctx)
 
 	existing := GetTraceContext(ctx)
 	if existing == nil {
