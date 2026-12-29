@@ -53,9 +53,9 @@ Agent Planner → MeteringPlanner → meteringProvider or meteringPlannerClient 
 
 ### Multi-Agent Trace Correlation
 
-- `traceId`: shared by a run and the agents it calls (the top-level run's RunID, unless the context already holds a trace ID). A child run finds it through the Meter or, with goa-ai v0.79.2, works it out from its parent's run ID
-- `transactionId`: one per recorded model call, random unless the planner sets one. Nested MeteringPlanners send the same one for the same call
-- `parentTransactionId`: on a child agent's calls, the ID of the parent's last recorded call. Left out when neither this Meter nor a MeteringPlanner around this one knows such a call
+- `traceId`: groups the calls of a run with those of the agents it calls. With goa-ai v0.79.2 it is normally the top-level run's RunID, unless the context holds another trace ID (later versions: README, Known limits). A child run finds it through the Meter or, with goa-ai v0.79.2, works it out from its parent's run ID
+- `transactionId`: one per recorded model call, random unless the planner sets one. Nested MeteringPlanners normally send the same one for the same call (exceptions: README, Known limits)
+- `parentTransactionId`: on a child agent's calls, the ID of the last parent call known when the child's turn began. With nested MeteringPlanners it can come from the Meter of any of them. Left out when no such call is known
 
 The Meter keeps two maps (`sync.Map`) by RunID: the run's trace ID and the ID of its last recorded call.
 

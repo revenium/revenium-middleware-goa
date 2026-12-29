@@ -141,8 +141,9 @@ func (r *callRecorder) resolveModel(req *model.Request) string {
 
 // transactionID returns the ID a recorder closer to the provider sent for this
 // call, or the planner's own ID for it, or a new one. The run ID in a trace
-// context is not an ID for a call. A rejected call never takes the planner's
-// ID, so that it and a later retry are separate records.
+// context is not an ID for a call. A rejected call does not take the
+// planner's ID directly, so that it and a later retry are normally separate
+// records.
 func (r *callRecorder) transactionID(tc *TraceContext, call modelCall) string {
 	if id, ok := call.sharedID.reported(); ok {
 		return id

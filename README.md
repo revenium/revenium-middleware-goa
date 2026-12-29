@@ -28,7 +28,7 @@ go get github.com/revenium/revenium-middleware-goa
 
 v0.2.0 is a breaking release. It needs goa-ai v0.79.2, and your planner code, generated code and runtime setup must change with it. Follow [UPGRADING.md](UPGRADING.md) before you update. To stay where you are, use `go get github.com/revenium/revenium-middleware-goa@v0.1.0`.
 
-**Recorded usage rises.** v0.1.0 gave every model call of a run the same `transactionId`, unless your planner set one of its own. Revenium stores one record for each ID, so only one call of such a run was kept. Now each recorded call gets an ID of its own. For runs with more than one recorded model call, recorded calls, tokens and cost go up after you upgrade, and budgets and alerts may trip sooner. Your provider bills do not change. Calls that were already dropped are not recovered.
+**Recorded usage rises.** v0.1.0 sent the run's ID as the `transactionId` of every call it recorded that used the context your planner was given. Revenium stores one record for each ID, so only one of those calls was kept. Now each recorded call normally gets a random ID of its own, unless your planner sets one. For runs with more than one recorded model call, where calls were dropped this way, recorded calls, tokens and cost go up after you upgrade, and budgets and alerts may trip sooner. Your provider bills do not change. Calls that were already dropped are not recovered.
 
 ### Import
 
@@ -205,7 +205,7 @@ When agents call other agents (e.g., `demo.assistant` delegates to `weather.fore
 
 - **`traceId`**: groups the calls of a run with those of the agents it calls. With goa-ai v0.79.2 it is the `RunID` of the top-level run, so search for that ID to find the run. If the context that goa-ai passes to the planner already holds a trace ID, set with `WithTraceContext`, that one is used instead. A workflow engine that runs planners in another process passes it on only if you set that up. Do not use `/`, `\`, `%` or `;` in run IDs: Revenium stores the calls, but cannot open a trace whose ID contains one of them. If your run IDs need them, set a trace ID of your own with `WithTraceContext`.
 - **`transactionId`**: the ID of one model call. The middleware makes a new random one for each call it records, and keeps it when it has to send the same payload again. If your planner gives a call a context with a non-empty `TransactionID` other than the run ID, that value is sent instead, unless the call is sent with `stopReason` `ERROR`. Use a different one for each call, because Revenium stores one record for each ID.
-- **`parentTransactionId`**: sent for a child agent. It is the `transactionId` of the last call recorded for the parent run, by a `MeteringPlanner` around this one or by this `Meter`, before this turn of the child began. It is left out when neither this `Meter` nor a `MeteringPlanner` around this one knows such a call.
+- **`parentTransactionId`**: sent for a child agent. It is the `transactionId` of the last call of the parent run that this `Meter` had recorded before this turn of the child began. With nested `MeteringPlanner`s it can come from the `Meter` of any of them. It is left out when no such call is known.
 
 The middleware reads these IDs from the context your planner passes to the model call, so pass on the context your planner was given. A call made with a context that has no `TraceContext` still gets a `transactionId`, but no `traceId`.
 
