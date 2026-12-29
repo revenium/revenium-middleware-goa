@@ -3,7 +3,9 @@ package revenium
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -27,6 +29,10 @@ func (r scriptedReply) usage() model.TokenUsage {
 	return model.TokenUsage{
 		Model: claudeModel, InputTokens: r.input, OutputTokens: r.output, TotalTokens: r.input + r.output,
 	}
+}
+
+func (r scriptedReply) sentUsage() sentUsage {
+	return sentUsage{Input: r.input, Output: r.output, Total: r.input + r.output}
 }
 
 func (r scriptedReply) response() *model.Response {
@@ -221,10 +227,10 @@ func (p *postponed) closeLate() customerLayer {
 	})
 }
 
-func readToEnd(stream model.Streamer) {
+func readToEnd(stream model.Streamer) error {
 	for {
 		if _, err := stream.Recv(); err != nil {
-			return
+			return err
 		}
 	}
 }
@@ -237,10 +243,36 @@ func answerFrom(fallback model.Provider, closeMetered func(model.Streamer)) cust
 			if err != nil {
 				return nil, err
 			}
-			readToEnd(stream)
+			_ = readToEnd(stream)
 			closeMetered(stream)
 			return fallback.Stream(ctx, req)
 		}}
+	}
+}
+
+// failAfterBackup makes the metered call, then calls the backup, which is
+// refused, and fails with what report makes of the two errors.
+func failAfterBackup(backup model.Provider, report func(primary, backup error) error) customerLayer {
+	return func(metered model.Provider) model.Provider {
+		return customerProvider{
+			complete: func(ctx context.Context, req *model.Request) (*model.Response, error) {
+				_, primaryErr := metered.Complete(ctx, req)
+				_, backupErr := backup.Complete(ctx, req)
+				return nil, report(primaryErr, backupErr)
+			},
+			stream: func(ctx context.Context, req *model.Request) (model.Streamer, error) {
+				var failures [2]error
+				for i, provider := range []model.Provider{metered, backup} {
+					stream, err := provider.Stream(ctx, req)
+					if err != nil {
+						return nil, err
+					}
+					failures[i] = readToEnd(stream)
+					_ = stream.Close()
+				}
+				return &endingStream{failure: report(failures[0], failures[1])}, nil
+			},
+		}
 	}
 }
 
@@ -259,7 +291,7 @@ func (p *postponed) answerBefore(fallback model.Provider, chunksRead int) custom
 				}
 			}
 			p.add(func() {
-				readToEnd(stream)
+				_ = readToEnd(stream)
 				_ = stream.Close()
 			})
 			return fallback.Stream(ctx, req)
@@ -280,7 +312,7 @@ func twoMeteredStreams(answer int, closeStream func(model.Streamer)) customerLay
 				streams[i] = stream
 			}
 			unused := streams[1-answer]
-			readToEnd(unused)
+			_ = readToEnd(unused)
 			closeStream(unused)
 			return closeWith{streams[answer], func() { closeStream(streams[answer]) }}, nil
 		}}
@@ -326,6 +358,26 @@ func wantIDs(t *testing.T, api *meteringAPI, payloads, different int) {
 	}
 	if last := api.meter.lastCall("run-1"); !slices.Contains(ids, last) {
 		t.Errorf("a child run would name call %q as its parent, which is not one of the sent ids %q", last, ids)
+	}
+}
+
+// wantCountsByCall checks that the payloads with one ID all have the counts of
+// one call, and that each wanted call has an ID.
+func wantCountsByCall(t *testing.T, api *meteringAPI, want ...scriptedReply) {
+	t.Helper()
+	countsByID := map[string]sentUsage{}
+	for _, payload := range api.sent() {
+		counts, seen := countsByID[payload.TransactionID]
+		if seen && counts != usageOf(payload) {
+			t.Errorf("id %q was sent with counts %+v and %+v", payload.TransactionID, counts, usageOf(payload))
+		}
+		countsByID[payload.TransactionID] = usageOf(payload)
+	}
+	sent := slices.Collect(maps.Values(countsByID))
+	for _, reply := range want {
+		if !slices.Contains(sent, reply.sentUsage()) {
+			t.Errorf("sent counts %+v, want one id with %+v", sent, reply.sentUsage())
+		}
 	}
 }
 
@@ -552,6 +604,27 @@ func TestRefusedCallAnsweredByAnUnmeteredClientIsARecordOfItsOwn(t *testing.T) {
 			}
 			wantIDs(t, api, 2, 2)
 		})
+	}
+}
+
+func TestRefusedCallAndItsRefusedBackupAreTwoRecordsWhenBothErrorsAreReported(t *testing.T) {
+	reports := map[string]func(primary, backup error) error{
+		"joined":  func(primary, backup error) error { return errors.Join(backup, primary) },
+		"wrapped": func(primary, backup error) error { return fmt.Errorf("fallback: %w (primary: %w)", backup, primary) },
+	}
+	for name, report := range reports {
+		for callName, call := range allCalls {
+			t.Run(name+"/"+callName, func(t *testing.T) {
+				api := newMeteringAPI(t)
+				primary, backup := refusedReply(300, 20), refusedReply(700, 50)
+				layer := failAfterBackup(scripted(backup), report)
+				if err := planNested(t, api.meter, scripted(primary), []customerLayer{layer}, calls(1, call)); err == nil {
+					t.Error("planner got no error for two refused calls")
+				}
+				wantIDs(t, api, 2, 2)
+				wantCountsByCall(t, api, primary, backup)
+			})
+		}
 	}
 }
 

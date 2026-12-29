@@ -2,7 +2,6 @@ package revenium
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 
@@ -124,7 +123,7 @@ func (c *sharedCall) hasResult(usage model.TokenUsage, refusal error) bool {
 	case !c.counted:
 		return false
 	case c.refusal != nil:
-		return errors.Is(refusal, countsCarrier(c.refusal))
+		return refusal != nil && countsCarrier(refusal) == countsCarrier(c.refusal)
 	case refusal != nil:
 		return sameCounts(c.usage, usage)
 	default:
@@ -139,8 +138,9 @@ func (c *sharedCall) mayStillCount() bool {
 }
 
 // countsCarrier returns the innermost error that still has the counts, found in
-// the order model.UsageFromError looks. Only goa-ai's own errors hold counts, and
-// they are pointers made for one call, so the result is safe to compare.
+// the order model.UsageFromError looks. A recorded refusal always has counts, and
+// only goa-ai's own errors hold them. Those are pointers made for one call, so
+// the result is safe to compare.
 func countsCarrier(err error) error {
 	for _, cause := range directCauses(err) {
 		if model.UsageFromError(cause) != nil {
