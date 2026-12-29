@@ -193,6 +193,7 @@ A call follows these rules when `Provider` contains `openai`, or when the model 
 - With goa-ai v0.89.0 or later, a run's ID no longer contains its parent's. An agent called by a child agent, on a `Meter` that does not know that child, gets the child's run ID as its `traceId`.
 - If one `MeteringPlanner` wraps another, both send each call, with the same `transactionId`, so an organization that receives both stores the call once. A type of your own between the two can break this: if it closes the stream it was given after its own stream is closed, or uses both metered and unmetered clients for one call, the two planners can send different IDs for one call, or one ID for two calls.
 - If two such planners send to different Revenium organizations, a child agent's `parentTransactionId` can name a call that only one of the organizations has.
+- If code below a metered client (for example a model client of your own) makes another metered call and passes on the context it was given, the two calls can be sent with one `transactionId`, and an organization that receives both then stores only one of them. Start that second call from the context your planner was given instead.
 
 ### MeteringSink (observability events)
 
