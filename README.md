@@ -199,7 +199,7 @@ A call follows these rules when `Provider` contains `openai`, or when the model 
 
     To avoid all three, make both calls with metered clients, and return their errors as you got them. If both succeed, use the answer of the later call: if you use the earlier one, the later call can be stored with the earlier call's token counts.
 
-    For the last one it is also enough to return both errors as you got them with the unmetered call's error first, as in `errors.Join(unmeteredErr, meteredErr)`. This needs an unmetered error that carries its own call's token counts: if it has none, nothing is sent for that call. If you add them yourself with goa-ai's `model.RetainUsage`, put them on the unmetered call's own error, not on an error that wraps the metered call's. If several unmetered calls fail, only the one whose error is first is recorded.
+    For the last one it is also enough to return both errors as you got them with the unmetered call's error first, as in `errors.Join(unmeteredErr, meteredErr)`. It may not be enough if both calls have exactly the same token counts: then only one of them can be recorded. Putting it first needs an unmetered error that carries its own call's token counts: if it has none, nothing is sent for that call. If you add them yourself with goa-ai's `model.RetainUsage`, put them on the unmetered call's own error, not on an error that wraps the metered call's. If several unmetered calls fail, only the one whose error is first is recorded.
 
     In other cases, a metered call that fails with token counts is normally kept apart from the call that replaces it.
   - **One call stored twice.** This can happen when:
