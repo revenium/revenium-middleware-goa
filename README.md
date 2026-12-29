@@ -28,6 +28,8 @@ go get github.com/revenium/revenium-middleware-goa
 
 v0.2.0 is a breaking release. It needs goa-ai v0.79.2, and your planner code, generated code and runtime setup must change with it. Follow [UPGRADING.md](UPGRADING.md) before you update. To stay where you are, use `go get github.com/revenium/revenium-middleware-goa@v0.1.0`.
 
+**Recorded usage rises.** v0.1.0 gave every model call of a run the same `transactionId`, unless your planner set one of its own. Revenium stores one record for each ID, so only one call of such a run was kept. Now each recorded call gets an ID of its own. For runs with more than one recorded model call, recorded calls, tokens and cost go up after you upgrade, and budgets and alerts may trip sooner. Your provider bills do not change. Calls that were already dropped are not recovered.
+
 ### Import
 
 Import it in your Go code:
@@ -159,10 +161,11 @@ The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for m
 - **cacheReadTokenCount** / **cacheCreationTokenCount**: tokens read from and written to the provider's prompt cache
 - **requestDuration**: wall-clock latency in milliseconds
 - **stopReason**: why the reply ended
-- **traceId**: correlation ID
+- **transactionId**: the ID of this one call
+- **traceId**: the ID that groups the calls of a run. See [Agent Interaction Tracking](#agent-interaction-tracking)
 - **environment**: deployment metadata
 
-If a call fails and the error that reaches the middleware carries token counts, the call is normally sent with `stopReason` `ERROR` and a `transactionId` of its own. [Known limits](#known-limits) lists an exception for `ModelClient`. If the error carries no counts, nothing is sent for it, apart from counts a `ModelClient` stream had already received.
+If a call fails and the error that reaches the middleware carries token counts, the call is normally sent with `stopReason` `ERROR`. [Known limits](#known-limits) lists an exception for `ModelClient`. If the error carries no counts, nothing is sent for it, apart from counts a `ModelClient` stream had already received.
 
 #### OpenAI prompt caching
 
@@ -187,6 +190,9 @@ A call follows these rules when `Provider` contains `openai`, or when the model 
 - With `CapturePrompts` on and a goa-ai history policy, `PlannerModelClient` records the messages your planner passed in. `ModelClient` records the messages left after the policy is applied.
 - goa-ai does not report how long OpenAI keeps a cache write, so the payload does not say.
 - The OpenAI rules above are not applied when `Provider` contains `bedrock`. OpenAI models on Amazon Bedrock are then sent with goa-ai's input, output and cache counts, and a total of input plus output.
+- With goa-ai v0.89.0 or later, a run's ID no longer contains its parent's. An agent called by a child agent, on a `Meter` that does not know that child, gets the child's run ID as its `traceId`.
+- If one `MeteringPlanner` wraps another, both send each call, with the same `transactionId`, so an organization that receives both stores the call once. A type of your own between the two can break this: if it closes the stream it was given after its own stream is closed, or uses both metered and unmetered clients for one call, the two planners can send different IDs for one call, or one ID for two calls.
+- If two such planners send to different Revenium organizations, a child agent's `parentTransactionId` can name a call that only one of the organizations has.
 
 ### MeteringSink (observability events)
 
@@ -196,24 +202,28 @@ Logs tool start/end, workflow phase transitions, child run links, and usage even
 
 When agents call other agents (e.g., `demo.assistant` delegates to `weather.forecaster`), the middleware automatically correlates all metering payloads across the agent chain:
 
-- **`traceId`** — Shared across all agents in the same interaction. The top-level agent generates the traceId, and child agents inherit it.
-- **`transactionId`** — Unique per agent run (the runtime's `RunID`).
-- **`parentTransactionId`** — Set on child agent payloads, pointing to the parent agent's `transactionId`.
+- **`traceId`**: groups the calls of a run with those of the agents it calls. With goa-ai v0.79.2 it is the `RunID` of the top-level run, so search for that ID to find the run. If the context that goa-ai passes to the planner already holds a trace ID, set with `WithTraceContext`, that one is used instead. A workflow engine that runs planners in another process passes it on only if you set that up. Do not use `/`, `\`, `%` or `;` in run IDs: Revenium stores the calls, but cannot open a trace whose ID contains one of them. If your run IDs need them, set a trace ID of your own with `WithTraceContext`.
+- **`transactionId`**: the ID of one model call. The middleware makes a new random one for each call it records, and keeps it when it has to send the same payload again. If your planner gives a call a context with a non-empty `TransactionID` other than the run ID, that value is sent instead, unless the call is sent with `stopReason` `ERROR`. Use a different one for each call, because Revenium stores one record for each ID.
+- **`parentTransactionId`**: sent for a child agent. It is the `transactionId` of the last call recorded for the parent run, by a `MeteringPlanner` around this one or by this `Meter`, before this turn of the child began. It is left out when neither this `Meter` nor a `MeteringPlanner` around this one knows such a call.
 
-For a query like "What's the weather in Paris?":
+The middleware reads these IDs from the context your planner passes to the model call, so pass on the context your planner was given. A call made with a context that has no `TraceContext` still gets a `transactionId`, but no `traceId`.
+
+For a query like "What's the weather in Paris?", with one model call in each turn. The IDs in this example are made up. The top-level run has the ID `run-1`.
 
 | Agent | traceId | transactionId | parentTransactionId |
 |---|---|---|---|
-| demo.assistant (PlanStart) | `abc-123` | `run-parent` | _(empty)_ |
-| weather.forecaster (PlanStart) | `abc-123` | `run-child` | `run-parent` |
-| demo.assistant (PlanResume) | `abc-123` | `run-parent` | _(empty)_ |
+| demo.assistant (PlanStart) | `run-1` | `call-a` | _(empty)_ |
+| weather.forecaster (PlanStart) | `run-1` | `call-b` | `call-a` |
+| demo.assistant (PlanResume) | `run-1` | `call-c` | _(empty)_ |
 
 This is handled automatically by `MeteringPlanner` and `MeteringSink`:
 
-1. **MeteringPlanner** checks `run.Context.ParentRunID` — top-level runs generate a new traceId; child runs look up the parent's traceId from the meter's trace registry.
-2. **MeteringSink** pre-registers child trace links on `ChildRunLinked` events (before the child planner runs) and cleans up trace mappings on terminal workflow phases.
+1. **MeteringPlanner** uses the trace ID in the context if there is one. If not, it checks `run.Context.ParentRunID`. A top-level run uses its own run ID as the trace ID. A child run looks up its parent's trace ID in the `Meter`. If it finds none, it uses the top-level run's ID, which with goa-ai v0.79.2 it works out from its parent's run ID. See [Known limits](#known-limits) for later versions.
+2. **MeteringSink** removes a run's entries from its own `Meter` when it receives the event that the run completed, failed or was canceled. If the context holds a trace ID when a child run is linked, it also stores that ID for the child.
 
-No additional configuration is required — multi-agent trace correlation works out of the box when both agents use `MeteringPlanner` and share the same `Meter` instance.
+This needs no extra setup when both agents use `MeteringPlanner`. If a child agent runs in another process or with another `Meter`, its calls still get the top-level run's ID as `traceId` with goa-ai v0.79.2, but not a trace ID that only the parent's context held. Their `parentTransactionId` can then be missing, or name an earlier call of the parent. It can also be missing when a run continues after it waited for outside input.
+
+When goa-ai continues a run that stopped to wait for outside input, it starts a new run with a new ID. Unless the context holds a trace ID, the continued top-level run has a `traceId` of its own.
 
 ## Per-Request Configuration
 
@@ -270,5 +280,5 @@ ctx = revenium.WithMeteringContext(ctx, mc)
 - **WaitGroup flush** — `defer meter.Flush()` ensures all metering completes before exit
 - **3 retries with exponential backoff** — 1s, 2s, 4s between attempts
 - **PlannerContext wrapping** — Intercepts `ModelClient()` and `PlannerModelClient()` to inject metering transparently
-- **Trace propagation** — TraceID flows through `context.Context` across agent boundaries
+- **Trace propagation**: within a planner turn the trace ID travels in `context.Context`. A child run finds it through the `Meter` or, with goa-ai v0.79.2, works it out from its parent's run ID
 - **Standalone package** — All code under `revenium/` with no imports from `gen/` or main

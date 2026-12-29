@@ -8,6 +8,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and 
 
 ### Changed
 
+- **Breaking:** each recorded model call now has its own `transactionId`. Before, all calls of an agent run shared the run's ID, unless the planner set another, and Revenium kept only one of them. **For runs with more than one recorded model call, recorded calls, tokens and cost go up after you upgrade,** and budgets and alerts may trip sooner. Provider bills do not change. Calls already dropped are not recovered.
+- **Breaking:** `traceId` is now the top-level run's ID, unless the context already holds a trace ID. Before, each planner turn of a top-level run could get a new random one. To find a top-level run by its ID, search by `traceId`, not `transactionId`. With goa-ai v0.79.2, a child run's own ID is no longer sent: find its calls in the top-level run's trace, by agent name.
+- **Breaking:** `parentTransactionId` on a child agent's call is now the `transactionId` of a call its parent made. Before, it was the parent's run ID. It is left out when the middleware knows no such call.
 - **Breaking:** requires goa-ai v0.79.2 (was v0.43.5) and Goa v3.31.1. goa-ai's planner, model, stream and storage types changed, so planner code, generated code and runtime setup must change too.
 - **Breaking:** the model name goa-ai returns with a reply is now the one sent. For OpenAI and Anthropic calls this can differ from the name v0.1.0 sent. Check custom prices saved under the old name.
 - For calls recognized as OpenAI, tokens written to the prompt cache are no longer counted as ordinary input. They are sent in `cacheCreationTokenCount`. The [README](README.md#openai-prompt-caching) says which calls are recognized.
@@ -18,7 +21,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and 
 
 - OpenAI cache reads and cache writes are sent, in `cacheReadTokenCount` and `cacheCreationTokenCount`.
 - Calls made through goa-ai's `PlannerModelClient` can now be metered too, streamed or not. See [Known limits](README.md#known-limits) in the README.
-- A failed model call can now be metered: when the error that reaches the middleware carries token counts, it is normally sent with stop reason `ERROR` and a `transactionId` of its own.
+- A failed model call can now be metered: when the error that reaches the middleware carries token counts, it is normally sent with stop reason `ERROR`.
 
 ## [0.1.0]
 
