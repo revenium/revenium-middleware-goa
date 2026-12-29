@@ -314,6 +314,24 @@ func TestChildOfAParentWithNoRecordedCallHasOnlyTheTrace(t *testing.T) {
 	}
 }
 
+func TestChildNeverTakesTheParentLinkOfAnotherRun(t *testing.T) {
+	otherRun := WithTraceContext(context.Background(), &TraceContext{TransactionID: "run-9", ParentTxnID: "call-of-run-9-parent"})
+	for name, parentCalls := range map[string]int{"parent with a call": 1, "parent with no call": 0} {
+		t.Run(name, func(t *testing.T) {
+			api, client := newMeteringAPI(t), claudeText(t)
+			newAgentRun(t, client, "run-1", api.meter).start(calls(parentCalls, modelClientComplete))
+			wantLink := ""
+			if parentCalls > 0 {
+				wantLink = api.onlyPayload(t).TransactionID
+			}
+			child := newAgentRun(t, client, "run-2", api.meter).childOf("run-1")
+			child.ctx = otherRun
+			sent := api.newPayload(t, func() { child.start(calls(1, modelClientComplete)) })
+			wantParent(t, sent, wantLink)
+		})
+	}
+}
+
 func TestChildOnAnotherMeterJoinsItsParentsTrace(t *testing.T) {
 	parentAPI, childAPI, client := newMeteringAPI(t), newMeteringAPI(t), claudeText(t)
 	newAgentRun(t, client, "run-1", parentAPI.meter).start(calls(1, modelClientComplete))
