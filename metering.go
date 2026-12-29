@@ -88,8 +88,10 @@ func MapStopReason(providerReason string) string {
 		return StopReasonEnd
 	case "tool_calls", "tool_use":
 		return StopReasonEnd
-	case "length", "max_tokens":
+	case "length", "max_tokens", "max_output_tokens", "incomplete":
 		return StopReasonTokenLimit
+	case "cancelled":
+		return StopReasonCancelled
 	case "content_filter":
 		return StopReasonEnd
 	case "":

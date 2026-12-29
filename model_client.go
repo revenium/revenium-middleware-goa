@@ -9,195 +9,116 @@ import (
 	"goa.design/goa-ai/runtime/agent/model"
 )
 
-const iso8601 = "2006-01-02T15:04:05Z"
-
-// meteringClient wraps a model.Client to capture LLM completion metrics.
-type meteringClient struct {
-	inner          model.Client
-	meter          *Meter
-	modelID        string
-	agentID        string
-	provider       string
-	capturePrompts bool
+// meteringProvider is goa-ai provider middleware that captures LLM completion
+// metrics. It sits below goa-ai's own output check, so it can still see
+// the counts of a reply that check refuses.
+type meteringProvider struct {
+	inner    model.Provider
+	counter  model.TokenCounter
+	recorder *callRecorder
 }
 
-func (c *meteringClient) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
-	start := time.Now()
-	resp, err := c.inner.Complete(ctx, req)
-	end := time.Now()
-	elapsed := end.Sub(start)
-
+func (p *meteringProvider) Complete(ctx context.Context, req *model.Request) (*model.Response, error) {
+	call := modelCall{req: req, start: time.Now()}
+	resp, err := p.inner.Complete(ctx, req)
 	if err != nil {
+		p.recorder.recordRejected(ctx, call, err)
 		return nil, err
 	}
-
-	// squad := ResolveSquad(c.meter.cfg, c.agentID)
-	// Use model from response usage if available, otherwise fall back to request/config
-	modelName := resp.Usage.Model
-	if modelName == "" {
-		modelName = c.resolveModel(req)
-	}
-	payload := &MeteringPayload{
-		Model:               modelName,
-		InputTokenCount:     resp.Usage.InputTokens,
-		OutputTokenCount:    resp.Usage.OutputTokens,
-		TotalTokenCount:     resp.Usage.InputTokens + resp.Usage.OutputTokens,
-		StopReason:          MapStopReason(resp.StopReason),
-		RequestTime:         start.UTC().Format(iso8601),
-		CompletionStartTime: start.UTC().Format(iso8601),
-		ResponseTime:        end.UTC().Format(iso8601),
-		RequestDuration:     elapsed.Milliseconds(),
-		Provider:            c.provider,
-		IsStreamed:          false,
-		BillingUnit:         "PER_TOKEN",
-		Agent:               c.agentID,
-		// SquadID:             squad,
-		// SquadName:           squad,
-		CacheReadTokenCount:     resp.Usage.CacheReadTokens,
-		CacheCreationTokenCount: resp.Usage.CacheWriteTokens,
+	if resp == nil {
+		return nil, nil
 	}
 
-	if tc := GetTraceContext(ctx); tc != nil {
-		payload.TraceID = tc.TraceID
-		payload.TraceName = tc.TraceName
-		payload.TraceType = tc.TraceType
-		payload.TransactionID = tc.TransactionID
-		payload.ParentTxnID = tc.ParentTxnID
-		// if tc.Squad != "" {
-		// 	payload.SquadID = tc.Squad
-		// 	payload.SquadName = tc.Squad
-		// }
-	}
-
-	if c.capturePrompts {
-		populatePromptFields(payload, req, resp.Content)
-	}
-
-	c.meter.SendAsync(ctx, payload)
+	call.usage = resp.Usage
+	call.stopReason = resp.StopReason
+	call.content = resp.Content
+	p.recorder.record(ctx, call)
 	return resp, nil
 }
 
-// resolveModel returns the concrete model name from the request or falls back
-// to the registered model ID.
-func (c *meteringClient) resolveModel(req *model.Request) string {
-	if req.Model != "" {
-		return req.Model
-	}
-	return c.modelID
+// CountTokens keeps token counting available: goa-ai drops it from a client
+// whose middleware does not provide it.
+func (p *meteringProvider) CountTokens(ctx context.Context, req *model.Request) (model.TokenCount, error) {
+	return p.counter.CountTokens(ctx, req)
 }
 
-func (c *meteringClient) Stream(ctx context.Context, req *model.Request) (model.Streamer, error) {
+func (p *meteringProvider) Stream(ctx context.Context, req *model.Request) (model.Streamer, error) {
 	start := time.Now()
-	streamer, err := c.inner.Stream(ctx, req)
-	if err != nil {
-		return nil, err
+	streamer, err := p.inner.Stream(ctx, req)
+	if err != nil || streamer == nil {
+		return streamer, err
 	}
 	return &meteringStreamer{
-		inner:          streamer,
-		meter:          c.meter,
-		modelID:        c.resolveModel(req),
-		agentID:        c.agentID,
-		provider:       c.provider,
-		capturePrompts: c.capturePrompts,
-		req:            req,
-		start:          start,
-		ctx:            ctx,
+		inner:    streamer,
+		recorder: p.recorder,
+		ctx:      ctx,
+		call:     modelCall{req: req, start: start, streamed: true},
 	}, nil
 }
 
 // meteringStreamer wraps a model.Streamer to capture usage on close.
 type meteringStreamer struct {
-	inner          model.Streamer
-	meter          *Meter
-	modelID        string
-	agentID        string
-	provider       string
-	capturePrompts bool
-	req            *model.Request
-	start          time.Time
-	ctx            context.Context
-	usage          model.TokenUsage
-	stopReason     string
-	responseText   strings.Builder
+	inner        model.Streamer
+	recorder     *callRecorder
+	ctx          context.Context
+	call         modelCall
+	responseText strings.Builder
+	closed       bool
 }
 
 func (s *meteringStreamer) Recv() (model.Chunk, error) {
 	chunk, err := s.inner.Recv()
-	if chunk.UsageDelta != nil {
-		s.usage.InputTokens += chunk.UsageDelta.InputTokens
-		s.usage.OutputTokens += chunk.UsageDelta.OutputTokens
-		s.usage.TotalTokens += chunk.UsageDelta.TotalTokens
-		s.usage.CacheReadTokens += chunk.UsageDelta.CacheReadTokens
-		s.usage.CacheWriteTokens += chunk.UsageDelta.CacheWriteTokens
-		s.usage.Model = chunk.UsageDelta.Model
-		s.usage.ModelClass = chunk.UsageDelta.ModelClass
+	switch c := chunk.(type) {
+	case model.UsageChunk:
+		s.addUsage(c.Usage)
+	case model.StopChunk:
+		s.call.stopReason = c.Reason
+	case model.TextChunk:
+		if s.recorder.capturePrompts {
+			s.responseText.WriteString(extractMessageText(&c.Message))
+		}
 	}
-	if chunk.StopReason != "" {
-		s.stopReason = chunk.StopReason
-	}
-	if s.capturePrompts && chunk.Message != nil {
-		s.responseText.WriteString(extractMessageText(chunk.Message))
+	if usage, ok := rejectedUsage(err); ok {
+		s.call.usage = usage
+		s.call.rejected = true
 	}
 	return chunk, err
 }
 
+func (s *meteringStreamer) addUsage(delta model.TokenUsage) {
+	usage := &s.call.usage
+	usage.InputTokens += delta.InputTokens
+	usage.OutputTokens += delta.OutputTokens
+	usage.TotalTokens += delta.TotalTokens
+	usage.CacheReadTokens += delta.CacheReadTokens
+	usage.CacheWriteTokens += delta.CacheWriteTokens
+	usage.Model = delta.Model
+	usage.ModelClass = delta.ModelClass
+}
+
+func (s *meteringStreamer) Response() *model.Response {
+	return s.inner.Response()
+}
+
 func (s *meteringStreamer) Close() error {
 	err := s.inner.Close()
-	end := time.Now()
-	elapsed := end.Sub(s.start)
-
-	if s.usage.InputTokens > 0 || s.usage.OutputTokens > 0 {
-		// squad := ResolveSquad(s.meter.cfg, s.agentID)
-		// Use model from usage if available, otherwise fall back to configured model ID
-		modelName := s.usage.Model
-		if modelName == "" {
-			modelName = s.modelID
-		}
-		payload := &MeteringPayload{
-			Model:               modelName,
-			InputTokenCount:     s.usage.InputTokens,
-			OutputTokenCount:    s.usage.OutputTokens,
-			TotalTokenCount:     s.usage.InputTokens + s.usage.OutputTokens,
-			StopReason:          MapStopReason(s.stopReason),
-			RequestTime:         s.start.UTC().Format(iso8601),
-			CompletionStartTime: s.start.UTC().Format(iso8601),
-			ResponseTime:        end.UTC().Format(iso8601),
-			RequestDuration:     elapsed.Milliseconds(),
-			Provider:            s.provider,
-			IsStreamed:          true,
-			BillingUnit:         "PER_TOKEN",
-			Agent:               s.agentID,
-			// SquadID:             squad,
-			// SquadName:           squad,
-			CacheReadTokenCount:     s.usage.CacheReadTokens,
-			CacheCreationTokenCount: s.usage.CacheWriteTokens,
-		}
-
-		if tc := GetTraceContext(s.ctx); tc != nil {
-			payload.TraceID = tc.TraceID
-			payload.TraceName = tc.TraceName
-			payload.TraceType = tc.TraceType
-			payload.TransactionID = tc.TransactionID
-			payload.ParentTxnID = tc.ParentTxnID
-			// if tc.Squad != "" {
-			// 	payload.SquadID = tc.Squad
-			// 	payload.SquadName = tc.Squad
-			// }
-		}
-
-		if s.capturePrompts {
-			populatePromptFields(payload, s.req, nil)
-			payload.OutputResponse = s.responseText.String()
-		}
-
-		s.meter.SendAsync(s.ctx, payload)
+	if s.closed {
+		return err
 	}
-
+	s.closed = true
+	if s.call.rejected || s.call.usage.InputTokens > 0 || s.call.usage.OutputTokens > 0 {
+		s.call.content = assistantText(s.responseText.String())
+		s.recorder.record(s.ctx, s.call)
+	}
 	return err
 }
 
-func (s *meteringStreamer) Metadata() map[string]any {
-	return s.inner.Metadata()
+// assistantText wraps streamed text in the message form of a complete reply.
+func assistantText(text string) []model.Message {
+	return []model.Message{{
+		Role:  model.ConversationRoleAssistant,
+		Parts: []model.Part{model.TextPart{Text: text}},
+	}}
 }
 
 // extractMessageText returns the concatenated text content of a message.

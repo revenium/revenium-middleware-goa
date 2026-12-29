@@ -8,7 +8,7 @@ import (
 const middlewareName = "goa-ai-revenium"
 
 var (
-	middlewareVersion = "0.1.0"
+	middlewareVersion = "0.2.0"
 	middlewareSource  string
 	userAgent         string
 )

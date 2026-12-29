@@ -6,8 +6,8 @@
 //
 // Two integration points are provided:
 //
-//   - MeteringPlanner wraps planner.Planner to intercept LLM calls via a
-//     decorated model.Client.
+//   - MeteringPlanner wraps planner.Planner to intercept LLM calls made
+//     through goa-ai's ModelClient and PlannerModelClient.
 //   - MeteringSink wraps stream.Sink to observe tool and workflow events.
 //
 // Usage:
@@ -24,15 +24,19 @@
 //	// Wrap planner
 //	cfg := assistant.AssistantAgentConfig{
 //	    Planner: &revenium.MeteringPlanner{
-//	        Inner:   myPlanner,
-//	        Meter:   meter,
-//	        AgentID: "demo.assistant",
+//	        Inner:    myPlanner,
+//	        Meter:    meter,
+//	        AgentID:  "demo.assistant",
+//	        Provider: "OpenAI",
 //	    },
 //	}
 //
 //	// Wrap sink
-//	rt := runtime.New(runtime.WithStream(&revenium.MeteringSink{
-//	    Inner: &ConsoleSink{},
-//	    Meter: meter,
-//	}))
+//	rt := runtime.New(
+//	    inmem.New(),
+//	    runtime.WithStream(&revenium.MeteringSink{
+//	        Inner: &ConsoleSink{},
+//	        Meter: meter,
+//	    }, stream.RuntimeHostProfile()),
+//	)
 package revenium

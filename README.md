@@ -24,7 +24,13 @@ Metering middleware for the [goa-ai](https://goa.design/goa-ai/) agent framework
 go get github.com/revenium/revenium-middleware-goa
 ```
 
-Then import it in your Go code:
+### Upgrading from v0.1.0
+
+v0.2.0 is a breaking release. It needs goa-ai v0.79.2, and your planner code, generated code and runtime setup must change with it. Follow [UPGRADING.md](UPGRADING.md) before you update. To stay where you are, use `go get github.com/revenium/revenium-middleware-goa@v0.1.0`.
+
+### Import
+
+Import it in your Go code:
 
 ```go
 import (
@@ -95,17 +101,14 @@ Wrap each agent's planner to intercept LLM calls and capture token usage, timing
 ```go
 cfg := assistant.AssistantAgentConfig{
     Planner: &revenium.MeteringPlanner{
-        Inner: &LLMPlanner{
-            systemPrompt: "You are a helpful assistant.",
-            modelID:      "openai",
-            toolSpecs:    assistantspecs.Specs,
-        },
-        Meter:   meter,
-        AgentID: "demo.assistant",
+        Inner:    myPlanner,
+        Meter:    meter,
+        AgentID:  "demo.assistant",
+        Provider: "OpenAI",
     },
 }
 
-err = assistant.RegisterAssistantAgent(ctx, rt, cfg)
+err := assistant.RegisterAssistantAgent(ctx, rt, cfg)
 ```
 
 The `AgentID` is used for squad auto-detection (the prefix before the first `.` becomes the squad name). For example, `"demo.assistant"` produces squad `"demo"`. Override this with `WithSquad` or `REVENIUM_SQUAD`.
@@ -114,14 +117,15 @@ To capture system prompts, input messages, and output responses in metering payl
 
 ```go
 Planner: &revenium.MeteringPlanner{
-    Inner:          &LLMPlanner{...},
+    Inner:          myPlanner,
     Meter:          meter,
     AgentID:        "demo.assistant",
+    Provider:       "OpenAI",
     CapturePrompts: true,
 },
 ```
 
-This populates the `systemPrompt`, `inputMessages`, and `outputResponse` fields on each metering payload. Disabled by default since prompts may contain sensitive data.
+This fills the `systemPrompt`, `inputMessages`, and `outputResponse` fields from the call's plain text. A field can be missing or incomplete, for example when a call fails or a reply has citations. Disabled by default since prompts may contain sensitive data.
 
 ### 3. Wrap the Stream Sink with MeteringSink
 
@@ -129,29 +133,60 @@ Wrap the stream sink to observe tool calls, workflow phases, and child agent run
 
 ```go
 rt := runtime.New(
+    inmem.New(),
     runtime.WithStream(&revenium.MeteringSink{
         Inner: &ConsoleSink{},
         Meter: meter,
-    }),
+    }, stream.RuntimeHostProfile()),
 )
 ```
 
+`inmem` is `goa.design/goa-ai/runtime/agent/storage/inmem`, a store for local work and tests. In production pass your own `storage.Store`. `stream.RuntimeHostProfile()` sends every event to your sink. These events are private, because they can hold model thinking and provider data, so choose what to pass on before anything reaches a browser.
+
 ### Full Example
 
-See `main.go` for a complete working example with both integration points wired in.
+See the [worked example](UPGRADING.md#planner-after) in `UPGRADING.md`: a planner and a runtime with both integration points wired in.
 
 ## What Gets Metered
 
 ### MeteringPlanner (LLM completions)
 
-Each `model.Client.Complete()` and `model.Client.Stream()` call sends a payload to `POST {baseURL}/meter/v2/ai/completions` containing:
+The middleware sends a payload to `POST {baseURL}/meter/v2/ai/completions` for model calls your planner makes through `ModelClient` or `PlannerModelClient`, streamed or not. A streamed call is sent at most once, after it ends, and only if the middleware received token counts for it. With `ModelClient` that happens when the stream is closed. See [Known limits](#known-limits). The payload contains, among other fields:
 
-- **model** — Model identifier (e.g., `"openai"`)
-- **requestTokens** / **responseTokens** — Input and output token counts
-- **responseTime** — Wall-clock latency in milliseconds
-- **traceId** — Correlation ID across the full request
-- **squad** — Agent group identifier (auto-detected or configured)
-- **environment** — Deployment metadata
+- **model**: the model name goa-ai returns with the reply. If there is none, the request's `Model`, then `ModelName`, then the ID the client is registered under
+- **provider**: the `Provider` you set, or `unknown`
+- **inputTokenCount** / **outputTokenCount** / **totalTokenCount**: token counts
+- **cacheReadTokenCount** / **cacheCreationTokenCount**: tokens read from and written to the provider's prompt cache
+- **requestDuration**: wall-clock latency in milliseconds
+- **stopReason**: why the reply ended
+- **traceId**: correlation ID
+- **environment**: deployment metadata
+
+If a call fails and the error that reaches the middleware carries token counts, the call is normally sent with `stopReason` `ERROR` and a `transactionId` of its own. [Known limits](#known-limits) lists an exception for `ModelClient`. If the error carries no counts, nothing is sent for it, apart from counts a `ModelClient` stream had already received.
+
+#### OpenAI prompt caching
+
+OpenAI includes cached tokens in its input count. For OpenAI calls the middleware sends:
+
+| Field | Value |
+|---|---|
+| `inputTokenCount` | Input tokens, including cache reads, without cache writes |
+| `cacheReadTokenCount` | Cache reads |
+| `cacheCreationTokenCount` | Cache writes |
+| `totalTokenCount` | All input tokens plus output tokens |
+
+For example, OpenAI reports 2,000 input tokens, of which 1,500 were written to the cache, and 100 output tokens. The payload has input 500, cache writes 1,500, output 100 and total 2,100.
+
+A call follows these rules when `Provider` contains `openai`, or when the model name is `openai` or starts with `gpt-`, `chatgpt-`, `codex-` or `o` and a digit, with or without `openai/` or `ft:` in front. Set `Provider` to be sure. It does not when `Provider` contains `bedrock`, or when the model name contains `claude` or `grok`. For Azure OpenAI set `Provider` to `azure-openai`, so that a deployment with a name of its own is recognized. For all other calls the input, output and cache counts are sent as goa-ai reports them, and the total is input plus output.
+
+#### Known limits
+
+- With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. At that version, a call that is cancelled or loses its connection usually carries no counts in its error, so it is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.
+- With goa-ai v0.89.0 or later, a `PlannerModelClient` reply that stops because the context window is full is not recorded.
+- A reply that only goa-ai's last check refuses keeps its ordinary stop reason through `ModelClient`. Through `PlannerModelClient` it is sent as `ERROR`. The counts are the same.
+- With `CapturePrompts` on and a goa-ai history policy, `PlannerModelClient` records the messages your planner passed in. `ModelClient` records the messages left after the policy is applied.
+- goa-ai does not report how long OpenAI keeps a cache write, so the payload does not say.
+- The OpenAI rules above are not applied when `Provider` contains `bedrock`. OpenAI models on Amazon Bedrock are then sent with goa-ai's input, output and cache counts, and a total of input plus output.
 
 ### MeteringSink (observability events)
 
@@ -185,7 +220,7 @@ No additional configuration is required — multi-agent trace correlation works 
 For multi-tenant applications where metering metadata varies per request, use `MeteringContext` to set organization, subscription, product, and subscriber information dynamically:
 
 ```go
-func handleRequest(ctx context.Context, userID, subscriptionID string) {
+handleRequest := func(ctx context.Context, userID, subscriptionID string) error {
     // Set per-request metering metadata
     ctx = revenium.ContextWithMetering(ctx,
         revenium.WithSubscriberInfo(userID, "user@example.com"),
@@ -195,9 +230,12 @@ func handleRequest(ctx context.Context, userID, subscriptionID string) {
     )
 
     // Pass ctx to agent - metering payloads will use these values
-    _, err := rt.Run(ctx, agentName, input)
+    _, err := client.Run(ctx, "session-1", messages, runtime.WithRunID(uuid.NewString()))
+    return err
 }
 ```
+
+`uuid` is `github.com/google/uuid`. Give each run a new, unique ID, and reuse one only to retry the same request.
 
 You can also set subscriber credentials:
 
@@ -231,6 +269,6 @@ ctx = revenium.WithMeteringContext(ctx, mc)
 - **Fire-and-forget async** — Metering never blocks agent execution
 - **WaitGroup flush** — `defer meter.Flush()` ensures all metering completes before exit
 - **3 retries with exponential backoff** — 1s, 2s, 4s between attempts
-- **PlannerContext wrapping** — Intercepts `ModelClient()` to inject metering transparently
+- **PlannerContext wrapping** — Intercepts `ModelClient()` and `PlannerModelClient()` to inject metering transparently
 - **Trace propagation** — TraceID flows through `context.Context` across agent boundaries
 - **Standalone package** — All code under `revenium/` with no imports from `gen/` or main
