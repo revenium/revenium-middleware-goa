@@ -19,20 +19,24 @@ import (
 // scriptedReply is one answer of a scriptedProvider. A failure is what the call
 // ends with, after the early counts if there are any.
 type scriptedReply struct {
-	input, output  int
-	earlyInput     int
-	failure        error
-	toolNotOffered bool
+	input, output         int
+	cacheRead, cacheWrite int
+	earlyInput            int
+	failure               error
+	toolNotOffered        bool
 }
 
 func (r scriptedReply) usage() model.TokenUsage {
 	return model.TokenUsage{
 		Model: claudeModel, InputTokens: r.input, OutputTokens: r.output, TotalTokens: r.input + r.output,
+		CacheReadTokens: r.cacheRead, CacheWriteTokens: r.cacheWrite,
 	}
 }
 
 func (r scriptedReply) sentUsage() sentUsage {
-	return sentUsage{Input: r.input, Output: r.output, Total: r.input + r.output}
+	return sentUsage{
+		Input: r.input, Output: r.output, Total: r.input + r.output, Read: r.cacheRead, Write: r.cacheWrite,
+	}
 }
 
 func (r scriptedReply) response() *model.Response {
@@ -319,6 +323,32 @@ func twoMeteredStreams(answer int, closeStream func(model.Streamer)) customerLay
 	}
 }
 
+// twoMeteredCalls makes two metered calls and answers with the second.
+func twoMeteredCalls(metered model.Provider) model.Provider {
+	return customerProvider{
+		complete: func(ctx context.Context, req *model.Request) (*model.Response, error) {
+			if _, err := metered.Complete(ctx, req); err != nil {
+				return nil, err
+			}
+			return metered.Complete(ctx, req)
+		},
+		stream: twoMeteredStreams(1, closeNow)(metered).Stream,
+	}
+}
+
+// closingUnread opens a metered stream, closes it before reading any of it, and
+// then calls next.
+func closingUnread(metered, next model.Provider) model.Provider {
+	return customerProvider{Provider: next, stream: func(ctx context.Context, req *model.Request) (model.Streamer, error) {
+		stream, err := metered.Stream(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		_ = stream.Close()
+		return next.Stream(ctx, req)
+	}}
+}
+
 // checkedProvider puts goa-ai's own check of a reply above a provider.
 type checkedProvider struct{ client model.Client }
 
@@ -337,9 +367,12 @@ func (p checkedProvider) Stream(ctx context.Context, req *model.Request) (model.
 func closeNow(stream model.Streamer) { _ = stream.Close() }
 
 func refusedReply(input, output int) scriptedReply {
-	reply := scriptedReply{input: input, output: output}
-	reply.failure = model.RetainUsage(errors.New("refused"), reply.usage())
-	return reply
+	return scriptedReply{input: input, output: output}.refused()
+}
+
+func (r scriptedReply) refused() scriptedReply {
+	r.failure = model.RetainUsage(errors.New("refused"), r.usage())
+	return r
 }
 
 func withOwnTransactionID(id string, turn turnFunc) turnFunc {
@@ -499,6 +532,15 @@ func TestNestedPlannersSendOneIDForEachStreamedCall(t *testing.T) {
 			},
 			payloads: 2, differentIDs: 1,
 		},
+		"customer's own counts, a newer metered stream closed unread, the older one read later": {
+			metered: []scriptedReply{answer, otherAnswer},
+			layers: func(later *postponed) []customerLayer {
+				return []customerLayer{func(metered model.Provider) model.Provider {
+					return later.answerBefore(closingUnread(metered, scripted(answer)), 0)(metered)
+				}}
+			},
+			payloads: 2, differentIDs: 1,
+		},
 		"three planners, closed late nearest the provider": {
 			metered:  []scriptedReply{answer},
 			layers:   func(later *postponed) []customerLayer { return []customerLayer{later.closeLate(), passOn} },
@@ -625,6 +667,43 @@ func TestRefusedCallAndItsRefusedBackupAreTwoRecordsWhenBothErrorsAreReported(t 
 				wantCountsByCall(t, api, primary, backup)
 			})
 		}
+	}
+}
+
+func TestDroppedAnswerAndARefusedCallWithOtherCountsAreTwoRecords(t *testing.T) {
+	answer := scriptedReply{input: 300, output: 20, cacheRead: 40, cacheWrite: 60}
+	refusals := map[string]scriptedReply{
+		"other output":       {input: 300, output: 21, cacheRead: 40, cacheWrite: 60},
+		"other cache reads":  {input: 300, output: 20, cacheRead: 41, cacheWrite: 60},
+		"other cache writes": {input: 300, output: 20, cacheRead: 40, cacheWrite: 61},
+	}
+	onlyBackup := func(_, backup error) error { return backup }
+	for name, reply := range refusals {
+		for callName, call := range allCalls {
+			t.Run(name+"/"+callName, func(t *testing.T) {
+				api := newMeteringAPI(t)
+				layer := failAfterBackup(scripted(reply.refused()), onlyBackup)
+				if err := planNested(t, api.meter, scripted(answer), []customerLayer{layer}, calls(1, call)); err == nil {
+					t.Error("planner got no error for a refused call")
+				}
+				wantIDs(t, api, 2, 2)
+				wantCountsByCall(t, api, answer, reply)
+			})
+		}
+	}
+}
+
+func TestNestedPlannersSendTheUsedAnswersCountsWithItsID(t *testing.T) {
+	dropped, used := scriptedReply{input: 500, output: 100}, scriptedReply{input: 700, output: 50}
+	for callName, call := range allCalls {
+		t.Run(callName, func(t *testing.T) {
+			api := newMeteringAPI(t)
+			if err := planNested(t, api.meter, scripted(dropped, used), []customerLayer{twoMeteredCalls}, calls(1, call)); err != nil {
+				t.Fatal(err)
+			}
+			wantIDs(t, api, 3, 2)
+			wantCountsByCall(t, api, dropped, used)
+		})
 	}
 }
 
