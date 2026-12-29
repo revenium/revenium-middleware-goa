@@ -90,6 +90,15 @@ Do not use `/`, `\`, `%` or `;` in run IDs: Revenium stores the calls, but canno
 
 If your own code also sends these calls to Revenium with the run ID as `transactionId`, remove it, or they can be counted twice.
 
+### 9. Name the fields of `TraceContext`
+
+`TraceContext` has a new unexported field, so code that fills it without field names no longer compiles and must name the fields:
+
+```go
+tc := &revenium.TraceContext{"trace-1", "Support", "agent", "", "", ""}                     // before
+tc := &revenium.TraceContext{TraceID: "trace-1", TraceName: "Support", TraceType: "agent"} // after
+```
+
 ## Known limits
 
 - With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. At that version, a call that is cancelled or loses its connection usually carries no counts in its error, so it is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.

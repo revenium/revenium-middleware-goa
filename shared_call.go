@@ -33,7 +33,16 @@ type sharedCall struct {
 
 func withSharedCall(ctx context.Context, plannerID string) (context.Context, *sharedCall) {
 	call := &sharedCall{plannerID: plannerID}
-	if outer, _ := ctx.Value(sharedCallKey{}).(*sharedCall); outer != nil {
+	outer, _ := ctx.Value(sharedCallKey{}).(*sharedCall)
+	if tc := GetTraceContext(ctx); tc != nil {
+		if outer == nil {
+			outer = tc.call
+		}
+		own := *tc
+		own.call = call
+		ctx = context.WithValue(ctx, contextKey{}, &own)
+	}
+	if outer != nil {
 		outer.addInner(call)
 	}
 	return context.WithValue(ctx, sharedCallKey{}, call), call

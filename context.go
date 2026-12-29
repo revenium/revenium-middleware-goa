@@ -31,6 +31,10 @@ type TraceContext struct {
 
 	// Squad is the agent group identifier.
 	Squad string
+
+	// call is the model call this context was made for, if any. It is kept here so
+	// that code which copies the TraceContext into a new context keeps it.
+	call *sharedCall
 }
 
 // WithTraceContext stores a TraceContext in the context.

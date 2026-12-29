@@ -13,6 +13,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and 
 - **Breaking:** `parentTransactionId` on a child agent's call is now the `transactionId` of a call its parent made. Before, it was the parent's run ID. It is left out when the middleware knows no such call.
 - **Breaking:** requires goa-ai v0.79.2 (was v0.43.5) and Goa v3.31.1. goa-ai's planner, model, stream and storage types changed, so planner code, generated code and runtime setup must change too.
 - **Breaking:** the model name goa-ai returns with a reply is now the one sent. For OpenAI and Anthropic calls this can differ from the name v0.1.0 sent. Check custom prices saved under the old name.
+- **Breaking:** `TraceContext` has a new unexported field, so code that fills it without field names no longer compiles. Name the fields, as [UPGRADING.md](UPGRADING.md#9-name-the-fields-of-tracecontext) shows.
 - For calls recognized as OpenAI, tokens written to the prompt cache are no longer counted as ordinary input. They are sent in `cacheCreationTokenCount`. The [README](README.md#openai-prompt-caching) says which calls are recognized.
 - The stop reasons `max_output_tokens` and `incomplete` are sent as `TOKEN_LIMIT`, and `cancelled` as `CANCELLED`.
 - With `CapturePrompts` on, a reply that is not streamed and holds several text blocks can lose the line breaks between them in `outputResponse`, because goa-ai now returns the blocks as one message.
