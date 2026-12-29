@@ -123,7 +123,8 @@ func (c *sharedCall) hasResult(usage model.TokenUsage, refusal error) bool {
 	case !c.counted:
 		return false
 	case c.refusal != nil:
-		return refusal != nil && countsCarrier(refusal) == countsCarrier(c.refusal)
+		return refusal != nil && countsCarrier(refusal) == countsCarrier(c.refusal) &&
+			sameCounts(c.usage, usage)
 	case refusal != nil:
 		return sameCounts(c.usage, usage)
 	default:

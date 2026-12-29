@@ -199,6 +199,49 @@ func planNested(t *testing.T, meter *Meter, provider model.Provider, layers []cu
 	return err
 }
 
+const routedID = "routed"
+
+// routedContext has a second client, the one the customer's own client calls.
+type routedContext struct {
+	fakePlannerContext
+	target model.Client
+}
+
+func (c routedContext) ModelClient(id string) (model.Client, bool) {
+	if id == routedID {
+		return c.target, true
+	}
+	return c.fakePlannerContext.ModelClient(id)
+}
+
+// planRouted runs one turn of one MeteringPlanner. The model client the turn
+// calls is the customer's own: it is layer around another metered client.
+func planRouted(t *testing.T, meter *Meter, provider model.Provider, layer customerLayer, turn turnFunc) error {
+	t.Helper()
+	var routed model.Provider
+	router := customerProvider{
+		complete: func(ctx context.Context, req *model.Request) (*model.Response, error) {
+			return routed.Complete(ctx, req)
+		},
+		stream: func(ctx context.Context, req *model.Request) (model.Streamer, error) {
+			return routed.Stream(ctx, req)
+		},
+	}
+	metered := &MeteringPlanner{Meter: meter, AgentID: "demo.assistant", Inner: planFunc(
+		func(ctx context.Context, agent planner.PlannerContext) (*planner.PlanResult, error) {
+			target, _ := agent.ModelClient(routedID)
+			routed = layer(checkedProvider{target})
+			return nil, turn(ctx, agent)
+		})}
+	_, err := metered.PlanStart(context.Background(), &planner.PlanInput{
+		Agent: routedContext{
+			fakePlannerContext: fakePlannerContext{client: stubClient(t, router)}, target: stubClient(t, provider),
+		},
+		RunContext: run.Context{RunID: "run-1"},
+	})
+	return err
+}
+
 // postponed holds what the customer's code does after the turn.
 type postponed struct{ steps []func() }
 
@@ -653,18 +696,28 @@ func TestRefusedCallAndItsRefusedBackupAreTwoRecordsWhenBothErrorsAreReported(t 
 	reports := map[string]func(primary, backup error) error{
 		"joined":  func(primary, backup error) error { return errors.Join(backup, primary) },
 		"wrapped": func(primary, backup error) error { return fmt.Errorf("fallback: %w (primary: %w)", backup, primary) },
+		"backup's counts kept around the metered call's error": func(primary, backup error) error {
+			return model.RetainUsage(fmt.Errorf("fallback: %v, after primary: %w", backup, primary), *model.UsageFromError(backup))
+		},
 	}
 	for name, report := range reports {
 		for callName, call := range allCalls {
-			t.Run(name+"/"+callName, func(t *testing.T) {
-				api := newMeteringAPI(t)
-				primary, backup := refusedReply(300, 20), refusedReply(700, 50)
-				layer := failAfterBackup(scripted(backup), report)
-				if err := planNested(t, api.meter, scripted(primary), []customerLayer{layer}, calls(1, call)); err == nil {
+			primary, backup := refusedReply(300, 20), refusedReply(700, 50)
+			check := func(t *testing.T, api *meteringAPI, err error) {
+				t.Helper()
+				if err == nil {
 					t.Error("planner got no error for two refused calls")
 				}
 				wantIDs(t, api, 2, 2)
 				wantCountsByCall(t, api, primary, backup)
+			}
+			t.Run(name+"/"+callName, func(t *testing.T) {
+				api, layer := newMeteringAPI(t), failAfterBackup(scripted(backup), report)
+				check(t, api, planNested(t, api.meter, scripted(primary), []customerLayer{layer}, calls(1, call)))
+			})
+			t.Run("one planner/"+name+"/"+callName, func(t *testing.T) {
+				api, layer := newMeteringAPI(t), failAfterBackup(scripted(backup), report)
+				check(t, api, planRouted(t, api.meter, scripted(primary), layer, calls(1, call)))
 			})
 		}
 	}
