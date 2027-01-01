@@ -80,6 +80,12 @@ The model name goa-ai returns with a reply is now the one that is sent. For Open
 
 If you saved a custom price, a filter or an alert in Revenium under the old name, add the new name.
 
+### 8. Check how you pass the Revenium key
+
+- **An empty or blank key passed to `WithAPIKey` now turns recording off.** v0.1.0 used `REVENIUM_API_KEY` in place of an empty one. If you want the environment's key, leave `WithAPIKey` out.
+- **A malformed key no longer makes `NewMeter` return an error.** It logs one warning, and your agent runs without recording usage. If you relied on the error, look for the warning in your log.
+- **`WithAPIKey(os.Getenv("REVENIUM_API_KEY"))` no longer stops your app when the variable is not set.** That is an empty key passed in code. Leave the option out, and `NewMeter` still returns an error when there is no key.
+
 ## Known limits
 
 - With goa-ai v0.79.2, a streamed call through `PlannerModelClient` is recorded only if it finishes, or if goa-ai returns an error that carries token counts. At that version, a call that is cancelled or loses its connection usually carries no counts in its error, so it is not recorded, even if some counts had already arrived. Through `ModelClient`, the counts received up to that point are recorded.

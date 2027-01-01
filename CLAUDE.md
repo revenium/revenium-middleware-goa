@@ -73,11 +73,13 @@ The Meter maintains a trace registry (`sync.Map`) that maps RunIDs to TraceIDs f
 2. Environment variables (`REVENIUM_API_KEY`, `REVENIUM_METERING_BASE_URL`, etc.)
 3. Defaults (`https://api.revenium.ai`)
 
+An empty or blank value passed to `WithAPIKey` counts as passed, so `REVENIUM_API_KEY` is not used.
+
 ## Environment Variables
 
 | Variable | Required | Description |
 |---|---|---|
-| `REVENIUM_API_KEY` | Yes | API key (must start with `hak_`) |
+| `REVENIUM_API_KEY` | Yes | API key (starts with `hak_` or `rev_`) |
 | `REVENIUM_METERING_BASE_URL` | No | API base URL |
 | `REVENIUM_ENVIRONMENT` | No | Deployment environment |
 | `REVENIUM_SQUAD` | No | Override squad identifier |

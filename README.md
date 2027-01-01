@@ -42,7 +42,7 @@ import (
 
 | Variable | Required | Description |
 |---|---|---|
-| `REVENIUM_API_KEY` | Yes | Revenium API key (must start with `hak_`) |
+| `REVENIUM_API_KEY` | Yes | Revenium API key (starts with `hak_` or `rev_`) |
 | `REVENIUM_METERING_BASE_URL` | No | Revenium metering API base URL (default: `https://api.revenium.ai`) |
 | `REVENIUM_BASE_URL` | No | Alias for `REVENIUM_METERING_BASE_URL` |
 | `REVENIUM_ENVIRONMENT` | No | Deployment environment (e.g., `production`, `staging`) |
@@ -71,7 +71,6 @@ go run ./main.go
 import revenium "github.com/revenium/revenium-middleware-goa"
 
 meter, err := revenium.NewMeter(
-    revenium.WithAPIKey(os.Getenv("REVENIUM_API_KEY")),
     revenium.WithEnvironment("production"),
 )
 if err != nil {
@@ -80,7 +79,7 @@ if err != nil {
 defer meter.Flush()
 ```
 
-If `REVENIUM_API_KEY` is set in the environment, you can omit the `WithAPIKey` option — the middleware reads it automatically.
+The middleware reads the key from `REVENIUM_API_KEY`. To use another key, pass it with `WithAPIKey`. Do not pass the variable itself, as in `WithAPIKey(os.Getenv("REVENIUM_API_KEY"))`: if it is not set, that is an empty key passed in code, and nothing is recorded.
 
 You can also set the base URL and subscriber metadata programmatically:
 
@@ -93,6 +92,18 @@ meter, err := revenium.NewMeter(
     revenium.WithSubscriberCredential("Production Key", "pk-abc123"),
 )
 ```
+
+#### When the key cannot be used
+
+Spaces and line breaks around a key are removed. After that:
+
+| Key | What happens |
+|---|---|
+| `WithAPIKey` with an empty or blank value | Nothing is recorded and one warning is logged. `REVENIUM_API_KEY` is not used in its place |
+| A malformed key, in code or in `REVENIUM_API_KEY`: it does not start with `hak_` or `rev_`, has nothing behind that, or contains a space, a line break or another character that is not visible ASCII | Nothing is recorded and one warning is logged |
+| `WithAPIKey` left out, and `REVENIUM_API_KEY` not set, empty or blank | `NewMeter` returns an error |
+
+In the first two cases `NewMeter` returns a `Meter` you can use as normal, and your agent's model calls go on. The warning is logged without `WithDebug` and never contains the key.
 
 ### 2. Wrap Planners with MeteringPlanner
 
@@ -263,6 +274,8 @@ ctx = revenium.WithMeteringContext(ctx, mc)
 3. Programmatic options (`WithAPIKey`, `WithBaseURL`, etc.)
 4. Environment variables (`REVENIUM_API_KEY`, `REVENIUM_METERING_BASE_URL`, etc.)
 5. Defaults (`https://api.revenium.ai`)
+
+An empty or blank value passed to `WithAPIKey` counts as passed, so `REVENIUM_API_KEY` is not used.
 
 ## Design
 
