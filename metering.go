@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -107,6 +108,8 @@ type Meter struct {
 	logger *Logger
 	wg     sync.WaitGroup
 	traces sync.Map // runID → traceID for cross-agent trace correlation
+
+	recordingOff bool
 }
 
 // RegisterTrace stores the traceID associated with a run so child runs can
@@ -136,21 +139,30 @@ func (m *Meter) UnregisterTrace(runID string) {
 	m.logger.Debug("unregistered trace: run=%s", runID)
 }
 
-// NewMeter creates a new Meter with the given options.
+// NewMeter creates a new Meter with the given options. With an empty key passed
+// in code, or a malformed key, the Meter works but records nothing, and one
+// warning is logged. With no key at all it returns an error.
 func NewMeter(opts ...Option) (*Meter, error) {
 	cfg := &Config{}
+	loadAPIKeyFromEnv(cfg)
 	for _, opt := range opts {
 		opt(cfg)
 	}
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	loadFromEnv(cfg)
 	cfg.applyDefaults()
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	return &Meter{
+	meter := &Meter{
 		cfg:    cfg,
 		logger: newLogger(cfg.Debug),
-	}, nil
+	}
+	if warning := cfg.apiKeyWarning(); warning != "" {
+		meter.recordingOff = true
+		meter.logger.Warn("%s", warning)
+	}
+	return meter, nil
 }
 
 // SendAsync sends a metering payload asynchronously. It never blocks the caller.
@@ -162,6 +174,9 @@ func NewMeter(opts ...Option) (*Meter, error) {
 //  2. MeteringContext from request context (per-request config)
 //  3. Config options (static config)
 func (m *Meter) SendAsync(ctx context.Context, payload *MeteringPayload) {
+	if m.recordingOff {
+		return
+	}
 	payload.MiddlewareSource = middlewareSource
 	if payload.Environment == "" {
 		payload.Environment = m.cfg.Environment

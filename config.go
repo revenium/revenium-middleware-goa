@@ -9,6 +9,9 @@ import (
 
 const (
 	defaultBaseURL = "https://api.revenium.ai"
+
+	emptyAPIKeyWarning     = `The Revenium API key passed in code is empty, so usage is not being recorded. AI calls go on, and no other key is used in its place.`
+	malformedAPIKeyWarning = `The Revenium API key cannot be used, so usage is not being recorded. AI calls go on. A key starts with "hak_" or "rev_", with at least one more character behind it, and contains no space, line break or other character that is not visible ASCII.`
 )
 
 var apiKeyPrefixes = []string{"hak_", "rev_"}
@@ -45,14 +48,21 @@ type Config struct {
 
 	// HTTPClient is an optional custom HTTP client for sending metering requests.
 	HTTPClient *http.Client
+
+	// apiKeyGiven tells an empty key passed in code from no key at all.
+	apiKeyGiven bool
 }
 
 // Option is a functional option for configuring a Meter.
 type Option func(*Config)
 
-// WithAPIKey sets the Revenium API key.
+// WithAPIKey sets the Revenium API key. An empty or blank key turns recording
+// off: the REVENIUM_API_KEY environment variable is not used in its place.
 func WithAPIKey(key string) Option {
-	return func(c *Config) { c.APIKey = key }
+	return func(c *Config) {
+		c.APIKey = key
+		c.apiKeyGiven = true
+	}
 }
 
 // WithBaseURL sets the Revenium API base URL.
@@ -113,10 +123,14 @@ func WithHTTPClient(client *http.Client) Option {
 	return func(c *Config) { c.HTTPClient = client }
 }
 
+// loadAPIKeyFromEnv runs before the options, so that an option which sets an
+// empty key replaces the environment's key.
+func loadAPIKeyFromEnv(c *Config) {
+	c.APIKey = strings.TrimSpace(os.Getenv("REVENIUM_API_KEY"))
+	c.apiKeyGiven = c.APIKey != ""
+}
+
 func loadFromEnv(c *Config) {
-	if v := os.Getenv("REVENIUM_API_KEY"); v != "" && c.APIKey == "" {
-		c.APIKey = v
-	}
 	if v := os.Getenv("REVENIUM_BASE_URL"); v != "" && c.BaseURL == "" {
 		c.BaseURL = v
 	}
@@ -148,18 +162,30 @@ func loadFromEnv(c *Config) {
 }
 
 func (c *Config) validate() error {
-	if c.APIKey == "" {
+	if c.APIKey == "" && !c.apiKeyGiven {
 		return newConfigError("API key is required", nil)
-	}
-	if !hasAPIKeyPrefix(c.APIKey) {
-		return newConfigError("API key must start with \"hak_\" or \"rev_\"", nil)
 	}
 	return nil
 }
 
+// apiKeyWarning says why the key cannot be used, or returns "" when it can.
+func (c *Config) apiKeyWarning() string {
+	if c.APIKey == "" {
+		return emptyAPIKeyWarning
+	}
+	if !hasAPIKeyPrefix(c.APIKey) || strings.ContainsFunc(c.APIKey, isNotVisibleASCII) {
+		return malformedAPIKeyWarning
+	}
+	return ""
+}
+
+func isNotVisibleASCII(r rune) bool {
+	return r < '!' || r > '~'
+}
+
 func hasAPIKeyPrefix(key string) bool {
 	return slices.ContainsFunc(apiKeyPrefixes, func(prefix string) bool {
-		return strings.HasPrefix(key, prefix)
+		return strings.HasPrefix(key, prefix) && len(key) > len(prefix)
 	})
 }
 

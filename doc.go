@@ -10,10 +10,9 @@
 //     through goa-ai's ModelClient and PlannerModelClient.
 //   - MeteringSink wraps stream.Sink to observe tool and workflow events.
 //
-// Usage:
+// Usage, with the key in the REVENIUM_API_KEY environment variable:
 //
 //	meter, err := revenium.NewMeter(
-//	    revenium.WithAPIKey(os.Getenv("REVENIUM_API_KEY")),
 //	    revenium.WithEnvironment("production"),
 //	)
 //	if err != nil {

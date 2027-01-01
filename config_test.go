@@ -3,11 +3,13 @@ package revenium
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -15,7 +17,12 @@ const (
 	keyVariable     = "REVENIUM_API_KEY"
 	codeBody        = "madeupcode"
 	environmentBody = "madeupenvironment"
+	emptyWarning    = "is empty, so usage is not being recorded"
+	badKeyWarning   = "cannot be used, so usage is not being recorded"
 )
+
+func codeKey() string        { return "hak" + "_" + codeBody }
+func environmentKey() string { return "hak" + "_" + environmentBody }
 
 // keyRecorder stands in for the network and keeps the key of each request.
 type keyRecorder struct {
@@ -81,6 +88,23 @@ func wantSentUnder(t *testing.T, keys []string, want string) {
 	}
 }
 
+func wantOneWarning(t *testing.T, logged, text string) {
+	t.Helper()
+	if got := strings.Count(logged, "[revenium:warn]"); got != 1 {
+		t.Errorf("warnings logged = %d, want 1", got)
+	}
+	if !strings.Contains(logged, text) {
+		t.Errorf("the warning does not say %q", text)
+	}
+}
+
+func wantNothingSent(t *testing.T, keys []string) {
+	t.Helper()
+	if len(keys) != 0 {
+		t.Errorf("records sent = %d, want 0", len(keys))
+	}
+}
+
 func TestBothKeyFormatsRecord(t *testing.T) {
 	for _, prefix := range []string{"hak", "rev"} {
 		t.Run(prefix, func(t *testing.T) {
@@ -89,5 +113,142 @@ func TestBothKeyFormatsRecord(t *testing.T) {
 			keys, _ := sendOne(t, WithAPIKey(key))
 			wantSentUnder(t, keys, key)
 		})
+	}
+}
+
+func TestEmptyKeyPassedInCodeRecordsNothing(t *testing.T) {
+	environments := map[string]string{"environment key set": environmentKey(), "no environment key": ""}
+	passed := map[string][]Option{
+		"empty":               {WithAPIKey("")},
+		"blank":               {WithAPIKey(" \n ")},
+		"good key then empty": {WithAPIKey(codeKey()), WithAPIKey("")},
+	}
+	for environment, value := range environments {
+		for name, opts := range passed {
+			t.Run(environment+"/"+name, func(t *testing.T) {
+				t.Setenv(keyVariable, value)
+				keys, logged := sendOne(t, opts...)
+				wantNothingSent(t, keys)
+				wantOneWarning(t, logged, emptyWarning)
+			})
+		}
+	}
+}
+
+func TestOwnOptionThatSetsAnEmptyKeyRecordsNothing(t *testing.T) {
+	t.Setenv(keyVariable, environmentKey())
+	keys, logged := sendOne(t, func(c *Config) { c.APIKey = "" })
+	wantNothingSent(t, keys)
+	wantOneWarning(t, logged, emptyWarning)
+}
+
+func TestKeyLeftOutUsesTheEnvironment(t *testing.T) {
+	t.Setenv(keyVariable, environmentKey())
+	keys, _ := sendOne(t)
+	wantSentUnder(t, keys, environmentKey())
+}
+
+func TestKeyPassedInCodeWinsOverTheEnvironment(t *testing.T) {
+	t.Setenv(keyVariable, environmentKey())
+	keys, _ := sendOne(t, WithAPIKey(codeKey()))
+	wantSentUnder(t, keys, codeKey())
+}
+
+func TestKeyIsTrimmed(t *testing.T) {
+	untrimmed := map[string]string{
+		"space before":      " " + codeKey(),
+		"space behind":      codeKey() + " ",
+		"line break before": "\n" + codeKey(),
+		"line break behind": codeKey() + "\r\n",
+	}
+	for name, key := range untrimmed {
+		t.Run("passed in code/"+name, func(t *testing.T) {
+			unsetKeyVariable(t)
+			keys, _ := sendOne(t, WithAPIKey(key))
+			wantSentUnder(t, keys, codeKey())
+		})
+		t.Run("environment/"+name, func(t *testing.T) {
+			t.Setenv(keyVariable, key)
+			keys, _ := sendOne(t)
+			wantSentUnder(t, keys, codeKey())
+		})
+	}
+}
+
+func TestUnusableKeyRecordsNothing(t *testing.T) {
+	unusable := map[string]string{
+		"other prefix":        "key" + "_" + codeBody,
+		"only the hak prefix": "hak" + "_",
+		"only the rev prefix": "rev" + "_",
+		"space inside":        codeKey() + " " + codeBody,
+		"line break inside":   codeKey() + "\n" + codeBody,
+		"not ASCII":           codeKey() + "é",
+	}
+	for name, key := range unusable {
+		t.Run("passed in code/"+name, func(t *testing.T) {
+			t.Setenv(keyVariable, environmentKey())
+			keys, logged := sendOne(t, WithAPIKey(key))
+			wantNothingSent(t, keys)
+			wantOneWarning(t, logged, badKeyWarning)
+		})
+		t.Run("environment/"+name, func(t *testing.T) {
+			t.Setenv(keyVariable, key)
+			keys, logged := sendOne(t)
+			wantNothingSent(t, keys)
+			wantOneWarning(t, logged, badKeyWarning)
+		})
+	}
+}
+
+func TestAgentRunsOnWithAnUnusableKey(t *testing.T) {
+	for callName, call := range allCalls {
+		t.Run(callName, func(t *testing.T) {
+			unsetKeyVariable(t)
+			logged := captureLog(t)
+			network := &keyRecorder{}
+			meter, err := NewMeter(WithAPIKey("key"+"_"+codeBody), WithHTTPClient(&http.Client{Transport: network}))
+			if err != nil {
+				t.Fatalf("NewMeter error = %v, want a usable meter", err)
+			}
+			var modelCalls atomic.Int32
+			client := claudeClient(t, func(w http.ResponseWriter, r *http.Request) {
+				modelCalls.Add(1)
+				serveClaudeText(w, r)
+			})
+			agent := &meteringAPI{meter: meter}
+			if err := agent.planCall("Anthropic", client, call, textRequest()); err != nil {
+				t.Errorf("the model call failed: %v", err)
+			}
+			meter.Flush()
+			if got := modelCalls.Load(); got != 1 {
+				t.Errorf("model calls = %d, want 1", got)
+			}
+			wantNothingSent(t, network.keys)
+			wantNoKeyText(t, logged.String())
+		})
+	}
+}
+
+func TestNoKeyAnywhereIsStillAnError(t *testing.T) {
+	ownEmptyKey := func(c *Config) { c.APIKey = "" }
+	environments := map[string]func(*testing.T){
+		"unset": unsetKeyVariable,
+		"empty": func(t *testing.T) { t.Setenv(keyVariable, "") },
+		"blank": func(t *testing.T) { t.Setenv(keyVariable, " \n ") },
+	}
+	for name, prepare := range environments {
+		for optionName, opts := range map[string][]Option{"option left out": nil, "own option sets an empty key": {ownEmptyKey}} {
+			t.Run(name+"/"+optionName, func(t *testing.T) {
+				prepare(t)
+				meter, err := NewMeter(opts...)
+				var configError *ReveniumError
+				if !errors.As(err, &configError) || configError.Type != ErrorTypeConfig {
+					t.Errorf("NewMeter error = %v, want a config error", err)
+				}
+				if meter != nil {
+					t.Error("NewMeter returned a meter, want none")
+				}
+			})
+		}
 	}
 }

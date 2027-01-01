@@ -13,6 +13,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and 
 - For calls recognized as OpenAI, tokens written to the prompt cache are no longer counted as ordinary input. They are sent in `cacheCreationTokenCount`. The [README](README.md#openai-prompt-caching) says which calls are recognized.
 - The stop reasons `max_output_tokens` and `incomplete` are sent as `TOKEN_LIMIT`, and `cancelled` as `CANCELLED`.
 - With `CapturePrompts` on, a reply that is not streamed and holds several text blocks can lose the line breaks between them in `outputResponse`, because goa-ai now returns the blocks as one message.
+- **Breaking:** an empty or blank key passed in code now records nothing and logs one warning. Before, `REVENIUM_API_KEY` was used in place of an empty one, and `NewMeter` returned an error when there was none. An app that passes `os.Getenv("REVENIUM_API_KEY")` to `WithAPIKey` and forgets the variable now starts and logs the warning. See [UPGRADING.md](UPGRADING.md#8-check-how-you-pass-the-revenium-key).
+- **Breaking:** a malformed key no longer makes `NewMeter` return an error. The agent's model calls go on, nothing is recorded, and one warning is logged.
+- Spaces and line breaks around a key are removed.
 
 ### Added
 
