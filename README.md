@@ -42,7 +42,7 @@ import (
 
 | Variable | Required | Description |
 |---|---|---|
-| `REVENIUM_API_KEY` | Yes | Revenium API key (must start with `hak_`) |
+| `REVENIUM_API_KEY` | Yes | Revenium API key (starts with `hak_` or `rev_`) |
 | `REVENIUM_METERING_BASE_URL` | No | Revenium metering API base URL (default: `https://api.revenium.ai`) |
 | `REVENIUM_BASE_URL` | No | Alias for `REVENIUM_METERING_BASE_URL` |
 | `REVENIUM_ENVIRONMENT` | No | Deployment environment (e.g., `production`, `staging`) |

@@ -3,17 +3,19 @@ package revenium
 import (
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 )
 
 const (
 	defaultBaseURL = "https://api.revenium.ai"
-	apiKeyPrefix   = "hak_"
 )
+
+var apiKeyPrefixes = []string{"hak_", "rev_"}
 
 // Config holds the configuration for the Revenium metering middleware.
 type Config struct {
-	// APIKey is the Revenium API key (required, must start with "hak_").
+	// APIKey is the Revenium API key. It starts with "hak_" or "rev_".
 	APIKey string
 
 	// BaseURL is the Revenium API base URL. Defaults to "https://api.revenium.ai".
@@ -149,10 +151,16 @@ func (c *Config) validate() error {
 	if c.APIKey == "" {
 		return newConfigError("API key is required", nil)
 	}
-	if !strings.HasPrefix(c.APIKey, apiKeyPrefix) {
-		return newConfigError("API key must start with \"hak_\"", nil)
+	if !hasAPIKeyPrefix(c.APIKey) {
+		return newConfigError("API key must start with \"hak_\" or \"rev_\"", nil)
 	}
 	return nil
+}
+
+func hasAPIKeyPrefix(key string) bool {
+	return slices.ContainsFunc(apiKeyPrefixes, func(prefix string) bool {
+		return strings.HasPrefix(key, prefix)
+	})
 }
 
 func (c *Config) applyDefaults() {
