@@ -34,10 +34,6 @@ func (e *ReveniumError) Unwrap() error {
 	return e.Err
 }
 
-func newConfigError(msg string, err error) *ReveniumError {
-	return &ReveniumError{Type: ErrorTypeConfig, Message: msg, Err: err}
-}
-
 func newMeteringError(msg string, err error) *ReveniumError {
 	return &ReveniumError{Type: ErrorTypeMetering, Message: msg, Err: err}
 }

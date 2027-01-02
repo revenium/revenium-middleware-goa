@@ -84,7 +84,7 @@ If you saved a custom price, a filter or an alert in Revenium under the old name
 
 - **An empty or blank key passed to `WithAPIKey` now turns recording off.** v0.1.0 used `REVENIUM_API_KEY` in place of an empty one. If you want the environment's key, leave `WithAPIKey` out.
 - **A malformed key no longer makes `NewMeter` return an error.** It logs one warning, and your agent runs without recording usage. If you relied on the error, look for the warning in your log.
-- **`WithAPIKey(os.Getenv("REVENIUM_API_KEY"))` no longer stops your app when the variable is not set.** That is an empty key passed in code. Leave the option out, and `NewMeter` still returns an error when there is no key.
+- **A missing key no longer stops your app.** If `REVENIUM_API_KEY` is not set, empty or blank, `NewMeter` logs one warning and your agent runs without recording usage, whether you leave `WithAPIKey` out or pass the variable to it. To stop the app instead, check that `REVENIUM_API_KEY` is set and not blank before you call `NewMeter`.
 
 ## Known limits
 

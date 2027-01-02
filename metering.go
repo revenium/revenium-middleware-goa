@@ -139,9 +139,10 @@ func (m *Meter) UnregisterTrace(runID string) {
 	m.logger.Debug("unregistered trace: run=%s", runID)
 }
 
-// NewMeter creates a new Meter with the given options. With an empty key passed
-// in code, or a malformed key, the Meter works but records nothing, and one
-// warning is logged. With no key at all it returns an error.
+// NewMeter creates a new Meter with the given options. With no key, an empty
+// key passed in code, or a malformed key, the Meter works but records nothing,
+// and one warning is logged. The error is always nil at present; it stays so
+// that existing code compiles.
 func NewMeter(opts ...Option) (*Meter, error) {
 	cfg := &Config{}
 	loadAPIKeyFromEnv(cfg)
@@ -151,9 +152,6 @@ func NewMeter(opts ...Option) (*Meter, error) {
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	loadFromEnv(cfg)
 	cfg.applyDefaults()
-	if err := cfg.validate(); err != nil {
-		return nil, err
-	}
 	meter := &Meter{
 		cfg:    cfg,
 		logger: newLogger(cfg.Debug),

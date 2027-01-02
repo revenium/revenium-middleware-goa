@@ -3,7 +3,6 @@ package revenium
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -19,6 +18,7 @@ const (
 	environmentBody = "madeupenvironment"
 	emptyWarning    = "is empty, so usage is not being recorded"
 	badKeyWarning   = "cannot be used, so usage is not being recorded"
+	noKeyWarning    = "No Revenium API key was found, so usage is not being recorded"
 )
 
 func codeKey() string        { return "hak" + "_" + codeBody }
@@ -54,17 +54,24 @@ func unsetKeyVariable(t *testing.T) {
 	}
 }
 
+// newMeterOn returns a new Meter that sends only to the given stand-in.
+func newMeterOn(t *testing.T, network *keyRecorder, opts ...Option) *Meter {
+	t.Helper()
+	opts = append(opts, WithBaseURL("http://metering.invalid"), WithHTTPClient(&http.Client{Transport: network}))
+	meter, err := NewMeter(opts...)
+	if err != nil {
+		t.Fatalf("NewMeter error = %v, want a usable meter", err)
+	}
+	return meter
+}
+
 // sendOne sends one payload through a new Meter. It returns the keys that were
 // sent and what was logged.
 func sendOne(t *testing.T, opts ...Option) ([]string, string) {
 	t.Helper()
 	logged := captureLog(t)
 	network := &keyRecorder{}
-	opts = append(opts, WithBaseURL("http://metering.invalid"), WithHTTPClient(&http.Client{Transport: network}))
-	meter, err := NewMeter(opts...)
-	if err != nil {
-		t.Fatalf("NewMeter error = %v, want a usable meter", err)
-	}
+	meter := newMeterOn(t, network, opts...)
 	meter.SendAsync(context.Background(), &MeteringPayload{Model: claudeModel})
 	meter.Flush()
 	wantNoKeyText(t, logged.String())
@@ -200,36 +207,43 @@ func TestUnusableKeyRecordsNothing(t *testing.T) {
 	}
 }
 
-func TestAgentRunsOnWithAnUnusableKey(t *testing.T) {
-	for callName, call := range allCalls {
-		t.Run(callName, func(t *testing.T) {
-			unsetKeyVariable(t)
-			logged := captureLog(t)
-			network := &keyRecorder{}
-			meter, err := NewMeter(WithAPIKey("key"+"_"+codeBody), WithHTTPClient(&http.Client{Transport: network}))
-			if err != nil {
-				t.Fatalf("NewMeter error = %v, want a usable meter", err)
-			}
-			var modelCalls atomic.Int32
-			client := claudeClient(t, func(w http.ResponseWriter, r *http.Request) {
-				modelCalls.Add(1)
-				serveClaudeText(w, r)
+func TestAgentRunsOnWithoutAUsableKey(t *testing.T) {
+	malformedKey := "key" + "_" + codeBody
+	setups := map[string]struct {
+		opts    []Option
+		warning string
+	}{
+		"malformed key":   {opts: []Option{WithAPIKey(malformedKey)}, warning: badKeyWarning},
+		"no key anywhere": {warning: noKeyWarning},
+	}
+	for setupName, setup := range setups {
+		for callName, call := range allCalls {
+			t.Run(setupName+"/"+callName, func(t *testing.T) {
+				unsetKeyVariable(t)
+				logged := captureLog(t)
+				network := &keyRecorder{}
+				agent := &meteringAPI{meter: newMeterOn(t, network, setup.opts...)}
+				var modelCalls atomic.Int32
+				client := claudeClient(t, func(w http.ResponseWriter, r *http.Request) {
+					modelCalls.Add(1)
+					serveClaudeText(w, r)
+				})
+				if err := agent.planCall("Anthropic", client, call, textRequest()); err != nil {
+					t.Errorf("the model call failed: %v", err)
+				}
+				agent.meter.Flush()
+				if got := modelCalls.Load(); got != 1 {
+					t.Errorf("model calls = %d, want 1", got)
+				}
+				wantNothingSent(t, network.keys)
+				wantOneWarning(t, logged.String(), setup.warning)
+				wantNoKeyText(t, logged.String())
 			})
-			agent := &meteringAPI{meter: meter}
-			if err := agent.planCall("Anthropic", client, call, textRequest()); err != nil {
-				t.Errorf("the model call failed: %v", err)
-			}
-			meter.Flush()
-			if got := modelCalls.Load(); got != 1 {
-				t.Errorf("model calls = %d, want 1", got)
-			}
-			wantNothingSent(t, network.keys)
-			wantNoKeyText(t, logged.String())
-		})
+		}
 	}
 }
 
-func TestNoKeyAnywhereIsStillAnError(t *testing.T) {
+func TestNoKeyAnywhereRecordsNothing(t *testing.T) {
 	ownEmptyKey := func(c *Config) { c.APIKey = "" }
 	environments := map[string]func(*testing.T){
 		"unset": unsetKeyVariable,
@@ -240,14 +254,16 @@ func TestNoKeyAnywhereIsStillAnError(t *testing.T) {
 		for optionName, opts := range map[string][]Option{"option left out": nil, "own option sets an empty key": {ownEmptyKey}} {
 			t.Run(name+"/"+optionName, func(t *testing.T) {
 				prepare(t)
-				meter, err := NewMeter(opts...)
-				var configError *ReveniumError
-				if !errors.As(err, &configError) || configError.Type != ErrorTypeConfig {
-					t.Errorf("NewMeter error = %v, want a config error", err)
+				logged := captureLog(t)
+				network := &keyRecorder{}
+				meter := newMeterOn(t, network, opts...)
+				wantOneWarning(t, logged.String(), noKeyWarning)
+				for range 2 {
+					meter.SendAsync(context.Background(), &MeteringPayload{Model: claudeModel})
 				}
-				if meter != nil {
-					t.Error("NewMeter returned a meter, want none")
-				}
+				meter.Flush()
+				wantNothingSent(t, network.keys)
+				wantOneWarning(t, logged.String(), noKeyWarning)
 			})
 		}
 	}
