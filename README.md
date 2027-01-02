@@ -42,7 +42,7 @@ import (
 
 | Variable | Required | Description |
 |---|---|---|
-| `REVENIUM_API_KEY` | Yes | Revenium API key (starts with `hak_` or `rev_`) |
+| `REVENIUM_API_KEY` | To record usage | Revenium API key (starts with `hak_` or `rev_`) |
 | `REVENIUM_METERING_BASE_URL` | No | Revenium metering API base URL (default: `https://api.revenium.ai`) |
 | `REVENIUM_BASE_URL` | No | Alias for `REVENIUM_METERING_BASE_URL` |
 | `REVENIUM_ENVIRONMENT` | No | Deployment environment (e.g., `production`, `staging`) |
@@ -79,7 +79,7 @@ if err != nil {
 defer meter.Flush()
 ```
 
-The middleware reads the key from `REVENIUM_API_KEY`. To use another key, pass it with `WithAPIKey`. Do not pass the variable itself, as in `WithAPIKey(os.Getenv("REVENIUM_API_KEY"))`: if it is not set, that is an empty key passed in code, and nothing is recorded.
+The middleware reads the key from `REVENIUM_API_KEY`. To use another key, pass it with `WithAPIKey`. Without a key your app still starts, but nothing is recorded. To stop the app instead, check that `REVENIUM_API_KEY` is set and not blank before you call `NewMeter`.
 
 You can also set the base URL and subscriber metadata programmatically:
 
@@ -101,9 +101,9 @@ Spaces and line breaks around a key are removed. After that:
 |---|---|
 | `WithAPIKey` with an empty or blank value | Nothing is recorded and one warning is logged. `REVENIUM_API_KEY` is not used in its place |
 | A malformed key, in code or in `REVENIUM_API_KEY`: it does not start with `hak_` or `rev_`, has nothing behind that, or contains a space, a line break or another character that is not visible ASCII | Nothing is recorded and one warning is logged |
-| `WithAPIKey` left out, and `REVENIUM_API_KEY` not set, empty or blank | `NewMeter` returns an error |
+| `WithAPIKey` left out, and `REVENIUM_API_KEY` not set, empty or blank | Nothing is recorded and one warning is logged |
 
-In the first two cases `NewMeter` returns a `Meter` you can use as normal, and your agent's model calls go on. The warning is logged without `WithDebug` and never contains the key.
+In all three cases `NewMeter` returns a `Meter` you can use as normal, and your agent's model calls go on. The warning is logged without `WithDebug` and never contains the key.
 
 ### 2. Wrap Planners with MeteringPlanner
 

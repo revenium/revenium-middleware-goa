@@ -10,6 +10,7 @@ import (
 const (
 	defaultBaseURL = "https://api.revenium.ai"
 
+	noAPIKeyWarning        = `No Revenium API key was found, so usage is not being recorded. AI calls go on. To record usage, set REVENIUM_API_KEY or pass a key with WithAPIKey. A variable that holds only spaces counts as not set.`
 	emptyAPIKeyWarning     = `The Revenium API key passed in code is empty, so usage is not being recorded. AI calls go on, and no other key is used in its place.`
 	malformedAPIKeyWarning = `The Revenium API key cannot be used, so usage is not being recorded. AI calls go on. A key starts with "hak_" or "rev_", with at least one more character behind it, and contains no space, line break or other character that is not visible ASCII.`
 )
@@ -161,15 +162,11 @@ func loadFromEnv(c *Config) {
 	}
 }
 
-func (c *Config) validate() error {
-	if c.APIKey == "" && !c.apiKeyGiven {
-		return newConfigError("API key is required", nil)
-	}
-	return nil
-}
-
 // apiKeyWarning says why the key cannot be used, or returns "" when it can.
 func (c *Config) apiKeyWarning() string {
+	if c.APIKey == "" && !c.apiKeyGiven {
+		return noAPIKeyWarning
+	}
 	if c.APIKey == "" {
 		return emptyAPIKeyWarning
 	}

@@ -79,7 +79,7 @@ An empty or blank value passed to `WithAPIKey` counts as passed, so `REVENIUM_AP
 
 | Variable | Required | Description |
 |---|---|---|
-| `REVENIUM_API_KEY` | Yes | API key (starts with `hak_` or `rev_`) |
+| `REVENIUM_API_KEY` | To record usage | API key (starts with `hak_` or `rev_`) |
 | `REVENIUM_METERING_BASE_URL` | No | API base URL |
 | `REVENIUM_ENVIRONMENT` | No | Deployment environment |
 | `REVENIUM_SQUAD` | No | Override squad identifier |
